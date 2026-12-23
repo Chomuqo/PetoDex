@@ -7,8 +7,9 @@ namespace PetoDex;
 internal static class TokenStore
 {
     private const string Target = "PetoDexCompanion";
+    private static int lastError;
 
-    public static void Save(string token)
+    public static bool Save(string token)
     {
         var bytes = Encoding.UTF8.GetBytes(token);
         var blob = Marshal.AllocHGlobal(bytes.Length);
@@ -24,14 +25,22 @@ internal static class TokenStore
                 Persist = 2,
                 UserName = "PetoDex",
             };
-            if (!CredWrite(ref credential, 0))
-                throw new InvalidOperationException("Could not save the PetoDex token.");
+            if (CredWrite(ref credential, 0))
+            {
+                lastError = 0;
+                return true;
+            }
+
+            lastError = Marshal.GetLastWin32Error();
+            return false;
         }
         finally
         {
             Marshal.FreeHGlobal(blob);
         }
     }
+
+    public static int LastError() => lastError;
 
     public static string? Load()
     {

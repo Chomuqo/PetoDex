@@ -787,13 +787,24 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             var grant = await api.PairAsync(code, lifetime.Token);
+            var saved = false;
             await OnFramework(() =>
             {
-                TokenStore.Save(grant.Token);
                 token = grant.Token;
                 code = "";
+                saved = TokenStore.Save(grant.Token);
+                if (!saved)
+                    Log.Warning("PetoDex could not store the pairing. Windows error {Error}.", TokenStore.LastError());
             });
             await RefreshAsync();
+            if (!saved)
+            {
+                await OnFramework(() =>
+                {
+                    if (token == grant.Token)
+                        status = "Paired for this session. Windows did not save the login.";
+                });
+            }
         }
         catch (OperationCanceledException)
         {
@@ -805,7 +816,10 @@ public sealed class Plugin : IDalamudPlugin
                 NoteRetry(ex);
                 status = Friendly(ex);
             });
-            Log.Warning("PetoDex pairing failed.");
+            if (ex is HttpRequestException http)
+                Log.Warning("PetoDex pairing failed. {Kind} {Status}.", ex.GetType().Name, http.StatusCode?.ToString() ?? "none");
+            else
+                Log.Warning("PetoDex pairing failed. {Kind}.", ex.GetType().Name);
         }
         finally
         {
@@ -1469,6 +1483,8 @@ public sealed class Plugin : IDalamudPlugin
             return "That pairing code is not in the expected form.";
         if (ex is JsonException)
             return "PetoDex sent a reply we could not read.";
+        if (ex is InvalidOperationException)
+            return "Windows did not save the PetoDex login.";
         return "PetoDex request failed.";
     }
 
