@@ -1,0 +1,1097 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Numerics;
+using System.Reflection;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Game.Command;
+using Dalamud.Game.Gui.ContextMenu;
+using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using PetoDex.V1;
+
+namespace PetoDex;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    private const string CommandName = "/petodex";
+
+    [PluginService] internal static ICommandManager Commands { get; private set; } = null!;
+    [PluginService] internal static ITargetManager Targets { get; private set; } = null!;
+    [PluginService] internal static IChatGui Chat { get; private set; } = null!;
+    [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static ITextureProvider Textures { get; private set; } = null!;
+    [PluginService] internal static IDalamudPluginInterface Interface { get; private set; } = null!;
+    [PluginService] internal static IContextMenu ContextMenu { get; private set; } = null!;
+    [PluginService] internal static IGameGui GameGui { get; private set; } = null!;
+    [PluginService] internal static IObjectTable Objects { get; private set; } = null!;
+    [PluginService] internal static IFramework Framework { get; private set; } = null!;
+
+    private readonly Companion api = new(localDemo: false);
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly CardFonts fonts;
+    private readonly string mapPath;
+    private readonly List<Companion.Summary> cards = [];
+    private readonly List<MapEntry> maps = [];
+    private readonly object gate = new();
+
+    private bool windowOpen = true;
+    private bool cardOpen;
+    private bool cardBack;
+    private bool connectionsOpen;
+    private bool flipping;
+    private bool flipSwapped;
+    private bool flipTarget;
+    private float flipTime;
+    private float burst;
+    private Vector2 tilt;
+    private Vector2 dragLean;
+    private Vector2 previousWindowPos;
+    private bool hasPreviousWindowPos;
+    private float hoverLift;
+    private bool cardHover;
+    private Vector2 cardPos;
+    private Vector2 flipAnchor;
+    private bool restoreCardPos;
+    private bool opening;
+    private bool placeCard;
+    private float openTime;
+    private Vector2 restPos;
+    private Vector2 openFrom;
+    private Vector3? openWorld;
+    private ulong openObjectId;
+    private string code = "";
+    private string status = "Not paired.";
+    private string? token;
+    private string? selectedId;
+    private string? openCardId;
+    private JsonElement? openCard;
+    private byte[]? portraitPixels;
+    private int portraitWidth;
+    private int portraitHeight;
+    private IDalamudTextureWrap? portrait;
+    private byte[]? sealPixels;
+    private int sealWidth;
+    private int sealHeight;
+    private IDalamudTextureWrap? seal;
+    private bool busy;
+    private DateTimeOffset retryAfter;
+
+    public Plugin()
+    {
+        fonts = new CardFonts(Interface.UiBuilder.FontAtlas);
+        LoadSeal();
+        mapPath = Path.Combine(Interface.ConfigDirectory.FullName, "maps.json");
+        LoadMaps();
+        token = TokenStore.Load();
+        if (!api.AcceptsToken(token))
+        {
+            if (!string.IsNullOrEmpty(token))
+                TokenStore.Clear();
+            token = null;
+        }
+
+        if (!string.IsNullOrEmpty(token))
+        {
+            status = "Paired. Loading cards…";
+            _ = Framework.RunOnFrameworkThread(() => { _ = RefreshAsync(); });
+        }
+
+        Commands.AddHandler(CommandName, new CommandInfo(OnCommand)
+        {
+            HelpMessage = "Open PetoDex cards.",
+        });
+        ContextMenu.OnMenuOpened += OnMenuOpened;
+        Interface.UiBuilder.Draw += OnDraw;
+        Interface.UiBuilder.OpenMainUi += OpenMainUi;
+        Interface.UiBuilder.OpenConfigUi += OpenConfigUi;
+        Chat.Print("PetoDex: /petodex opens the cards.");
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        ContextMenu.OnMenuOpened -= OnMenuOpened;
+        Interface.UiBuilder.Draw -= OnDraw;
+        Interface.UiBuilder.OpenMainUi -= OpenMainUi;
+        Interface.UiBuilder.OpenConfigUi -= OpenConfigUi;
+        Commands.RemoveHandler(CommandName);
+        portrait?.Dispose();
+        seal?.Dispose();
+        fonts.Dispose();
+        api.Dispose();
+        lifetime.Dispose();
+    }
+
+    private void OnCommand(string command, string args) => windowOpen = !windowOpen;
+
+    private void OpenMainUi() => windowOpen = true;
+
+    private void OpenConfigUi()
+    {
+        windowOpen = true;
+        CompanionUi.OpenOptions();
+    }
+
+    private void OnMenuOpened(IMenuOpenedArgs args)
+    {
+        try
+        {
+            if (token == null || args.MenuType != ContextMenuType.Default)
+                return;
+            if (args.Target is not MenuTargetDefault target)
+                return;
+            if (!TryMenuPlayer(target, out var name, out var world, out var position, out var objectId))
+                return;
+
+            var mapped = maps.FirstOrDefault(entry => entry.Key == Key(name, world));
+            if (mapped == null)
+                return;
+
+            args.AddMenuItem(new MenuItem
+            {
+                Name = "View card",
+                PrefixChar = 'P',
+                OnClicked = _ => OpenFromCharacter(mapped.CardId, position, objectId),
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "PetoDex context menu failed.");
+        }
+    }
+
+    private void OnDraw()
+    {
+        try
+        {
+            UploadImages();
+            if (windowOpen)
+                DrawWindow();
+            if (cardOpen)
+                DrawCard();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "PetoDex draw failed.");
+        }
+    }
+
+    private void DrawWindow()
+    {
+        Companion.Summary[] list;
+        lock (gate)
+            list = cards.ToArray();
+
+        var bindings = maps
+            .Select(entry => new CompanionUi.Binding(entry.Name, entry.World, entry.CardId, NameOf(entry.CardId)))
+            .ToArray();
+
+        CompanionUi.Draw(
+            ref windowOpen,
+            fonts,
+            seal,
+            status,
+            token != null,
+            Blocked(),
+            ref code,
+            list,
+            selectedId,
+            bindings,
+            TargetLabel(),
+            selectedId == null ? "" : NameOf(selectedId),
+            () =>
+            {
+                if (!Blocked())
+                    _ = PairAsync();
+            },
+            () =>
+            {
+                if (!Blocked())
+                    _ = RefreshAsync();
+            },
+            Disconnect,
+            id => selectedId = id,
+            id =>
+            {
+                selectedId = id;
+                OpenFromScreen(id);
+            },
+            BindSelected,
+            ClearTarget,
+            Unbind);
+    }
+
+    private void DrawCard()
+    {
+        if (opening)
+        {
+            DrawOpening();
+            if (opening)
+                return;
+        }
+
+        if (placeCard)
+        {
+            var landed = WindowPosFor(restPos);
+            ImGui.SetNextWindowPos(landed, ImGuiCond.Always);
+            cardPos = landed;
+            hasPreviousWindowPos = false;
+            placeCard = false;
+        }
+        else if (restoreCardPos)
+        {
+            ImGui.SetNextWindowPos(flipAnchor, ImGuiCond.Always);
+            cardPos = flipAnchor;
+            hasPreviousWindowPos = false;
+            restoreCardPos = false;
+        }
+
+        var delta = ImGui.GetIO().DeltaTime;
+        burst = Math.Max(0f, burst - delta * 1.6f);
+        var pinch = 1f;
+        if (flipping)
+        {
+            flipTime += delta;
+            var p = Math.Clamp(flipTime / 0.56f, 0f, 1f);
+            pinch = p < 0.5f ? 1f - p * 2f : (p - 0.5f) * 2f;
+            pinch = Math.Max(0.04f, pinch);
+            if (p >= 0.5f && !flipSwapped)
+            {
+                cardBack = flipTarget;
+                flipSwapped = true;
+            }
+
+            if (p >= 1f)
+            {
+                flipping = false;
+                restoreCardPos = true;
+            }
+
+            var width = CardFace.Width * pinch;
+            ImGui.SetNextWindowPos(new Vector2(flipAnchor.X + (CardFace.Width - width) * 0.5f, flipAnchor.Y), ImGuiCond.Always);
+            ImGui.SetNextWindowSize(WindowSize(width), ImGuiCond.Always);
+        }
+        else
+        {
+            ImGui.SetNextWindowSize(WindowSize(CardFace.Width), ImGuiCond.Always);
+        }
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        var open = ImGui.Begin(
+            "PetoDex card",
+            ref cardOpen,
+            ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoBackground);
+        ImGui.PopStyleVar(2);
+        if (!open)
+        {
+            ImGui.End();
+            return;
+        }
+
+        if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
+            && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+        {
+            cardOpen = false;
+            connectionsOpen = false;
+            ImGui.End();
+            return;
+        }
+
+        JsonElement? card;
+        lock (gate)
+            card = openCard;
+
+        if (card == null)
+        {
+            ImGui.SetCursorPos(new Vector2(16, 16));
+            ImGui.TextUnformatted("Loading…");
+            ImGui.End();
+            return;
+        }
+
+        if (!flipping)
+            cardPos = ImGui.GetWindowPos();
+        var faceWidth = CardFace.Width * pinch;
+        var visual = VisualOrigin(cardPos);
+        UpdateTilt(delta, faceWidth, visual, flipping);
+
+        if (!flipping)
+            CardFace.DrawShadow(ImGui.GetBackgroundDrawList(), visual, tilt, hoverLift);
+
+        ImGui.SetCursorScreenPos(visual);
+        if (cardBack)
+            CardFace.DrawBack(card.Value, fonts, tilt, pinch, !connectionsOpen);
+        else
+        {
+            CardFace.DrawFront(
+                ImGui.GetWindowDrawList(),
+                visual,
+                pinch,
+                1f,
+                tilt,
+                card.Value,
+                portrait,
+                portraitWidth,
+                portraitHeight,
+                seal,
+                fonts);
+            ImGui.Dummy(new Vector2(faceWidth, CardFace.Height));
+        }
+
+        CardFace.DrawEffects(
+            ImGui.GetWindowDrawList(),
+            visual,
+            faceWidth,
+            CardFace.Height,
+            tilt,
+            (float)ImGui.GetTime(),
+            cardHover,
+            burst);
+
+        if (!flipping)
+        {
+            if (CardFace.DrawTurn(visual, faceWidth, cardBack))
+            {
+                flipping = true;
+                flipTime = 0f;
+                flipSwapped = false;
+                flipTarget = !cardBack;
+                flipAnchor = cardPos;
+                burst = 1f;
+                connectionsOpen = false;
+            }
+
+            if (CardFace.DrawClose(visual))
+            {
+                cardOpen = false;
+                connectionsOpen = false;
+            }
+
+            if (cardBack)
+            {
+                if (connectionsOpen)
+                    DrawCardLinks(visual);
+
+                if (CardFace.DrawLinks(visual, connectionsOpen))
+                    connectionsOpen = !connectionsOpen;
+            }
+        }
+
+        ImGui.End();
+    }
+
+    private void UpdateTilt(float delta, float width, Vector2 visual, bool flippingNow)
+    {
+        var mouse = ImGui.GetMousePos();
+        var restVisual = cardPos + new Vector2(CardFace.EdgePad, CardFace.EdgePad + CardFace.LiftRoom);
+        var hoverLocal = mouse - restVisual;
+        cardHover = hoverLocal.X >= 0f && hoverLocal.Y >= 0f && hoverLocal.X <= width && hoverLocal.Y <= CardFace.Height;
+        var local = mouse - visual;
+        var velocity = Vector2.Zero;
+        if (hasPreviousWindowPos && delta > 0f)
+            velocity = (cardPos - previousWindowPos) / delta;
+        previousWindowPos = cardPos;
+        hasPreviousWindowPos = true;
+
+        var dragging = !flippingNow
+            && ImGui.IsMouseDown(ImGuiMouseButton.Left)
+            && (ImGui.IsWindowHovered() || ImGui.IsWindowFocused());
+        var dragTarget = dragging
+            ? new Vector2(
+                Math.Clamp(velocity.X * 0.0022f, -0.55f, 0.55f),
+                Math.Clamp(velocity.Y * 0.0014f, -0.28f, 0.28f))
+            : Vector2.Zero;
+        var dragBlend = 1f - MathF.Exp(-delta * (dragging ? 9f : 7f));
+        dragLean = Vector2.Lerp(dragLean, dragTarget, dragBlend);
+
+        Vector2 target;
+        if (flippingNow)
+            target = Vector2.Zero;
+        else if (cardHover)
+            target = new Vector2(
+                Math.Clamp(local.X / Math.Max(width, 1f) * 2f - 1f, -1f, 1f),
+                Math.Clamp(local.Y / CardFace.Height * 2f - 1f, -1f, 1f));
+        else
+        {
+            var time = (float)ImGui.GetTime();
+            target = new Vector2(MathF.Sin(time * 0.65f) * 0.07f, MathF.Cos(time * 0.52f) * 0.045f);
+        }
+
+        target += flippingNow ? Vector2.Zero : dragLean;
+        target = new Vector2(Math.Clamp(target.X, -1.15f, 1.15f), Math.Clamp(target.Y, -1.15f, 1.15f));
+        var blend = 1f - MathF.Exp(-delta * (cardHover ? 10f : 4.5f));
+        tilt = Vector2.Lerp(tilt, target, blend);
+
+        var liftTarget = cardHover && !flippingNow ? CardFace.LiftRoom : 0f;
+        var liftBlend = 1f - MathF.Exp(-delta * 9f);
+        hoverLift = hoverLift + (liftTarget - hoverLift) * liftBlend;
+    }
+
+    private static Vector2 WindowPosFor(Vector2 visualTopLeft)
+    {
+        return visualTopLeft - new Vector2(CardFace.EdgePad, CardFace.EdgePad + CardFace.LiftRoom);
+    }
+
+    private Vector2 VisualOrigin(Vector2 windowPos)
+    {
+        return windowPos + new Vector2(CardFace.EdgePad, CardFace.EdgePad + CardFace.LiftRoom - hoverLift);
+    }
+
+    private static Vector2 WindowSize(float faceWidth)
+    {
+        return new Vector2(faceWidth + CardFace.EdgePad * 2f, CardFace.Height + CardFace.LiftRoom + CardFace.EdgePad * 2f);
+    }
+
+    private static float EaseOutBack(float t)
+    {
+        const float c1 = 1.35f;
+        const float c3 = c1 + 1f;
+        return 1f + c3 * MathF.Pow(t - 1f, 3f) + c1 * MathF.Pow(t - 1f, 2f);
+    }
+
+    private void DrawOpening()
+    {
+        JsonElement? card;
+        lock (gate)
+            card = openCard;
+
+        if (card == null)
+            return;
+
+        openTime += ImGui.GetIO().DeltaTime;
+        var duration = 0.66f;
+        var u = Math.Clamp(openTime / duration, 0f, 1f);
+        var eased = EaseOutBack(u);
+        var scale = Math.Clamp(0.16f + 0.84f * eased, 0.08f, 1.08f);
+        var along = Math.Clamp(eased, 0f, 1f);
+
+        var from = CurrentOpenFrom();
+        var start = from - new Vector2(CardFace.Width, CardFace.Height) * 0.06f;
+        var pos = Vector2.Lerp(start, restPos, eased);
+        pos.Y -= MathF.Sin(along * MathF.PI) * 22f;
+
+        CardFace.DrawFront(
+            ImGui.GetForegroundDrawList(),
+            pos,
+            scale,
+            scale,
+            Vector2.Zero,
+            card.Value,
+            portrait,
+            portraitWidth,
+            portraitHeight,
+            seal,
+            fonts);
+        CardFace.DrawEffects(
+            ImGui.GetForegroundDrawList(),
+            pos,
+            CardFace.Width * scale,
+            CardFace.Height * scale,
+            Vector2.Zero,
+            (float)ImGui.GetTime(),
+            true,
+            0f);
+
+        if (u < 1f)
+            return;
+
+        opening = false;
+        placeCard = true;
+    }
+
+    private Vector2 CurrentOpenFrom()
+    {
+        if (openWorld != null)
+        {
+            var world = openWorld.Value;
+            if (openObjectId != 0 && Objects.SearchById(openObjectId) is IGameObject live)
+                world = live.Position;
+
+            world.Y += 1.4f;
+            if (GameGui.WorldToScreen(world, out var screen))
+                return screen;
+        }
+
+        return openFrom;
+    }
+
+    private void OpenFromCharacter(string cardId, Vector3 position, ulong objectId)
+    {
+        openWorld = position;
+        openObjectId = objectId;
+        openFrom = ScreenOf(position);
+        BeginOpen(cardId);
+    }
+
+    private void OpenFromScreen(string cardId)
+    {
+        var view = ImGui.GetMainViewport();
+        openWorld = null;
+        openObjectId = 0;
+        openFrom = view.Pos + view.Size * 0.5f;
+        BeginOpen(cardId);
+    }
+
+    private void BeginOpen(string cardId)
+    {
+        if (Waiting())
+        {
+            status = WaitStatus();
+            return;
+        }
+
+        var view = ImGui.GetMainViewport();
+        restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
+        opening = true;
+        openTime = 0f;
+        cardBack = false;
+        flipping = false;
+        connectionsOpen = false;
+        burst = 1f;
+        tilt = Vector2.Zero;
+        dragLean = Vector2.Zero;
+        hoverLift = 0f;
+        cardHover = false;
+        hasPreviousWindowPos = false;
+        cardOpen = true;
+        placeCard = false;
+        _ = OpenCardAsync(cardId);
+    }
+
+    private Vector2 ScreenOf(Vector3 position)
+    {
+        position.Y += 1.4f;
+        return GameGui.WorldToScreen(position, out var screen)
+            ? screen
+            : ImGui.GetMainViewport().Pos + ImGui.GetMainViewport().Size * 0.5f;
+    }
+
+    private bool TryMenuPlayer(MenuTargetDefault target, out string name, out string world, out Vector3 position, out ulong objectId)
+    {
+        name = "";
+        world = "";
+        position = default;
+        objectId = 0;
+
+        var player = target.TargetObject as IPlayerCharacter;
+        if (player == null && target.TargetObjectId != 0)
+            player = Objects.SearchById(target.TargetObjectId) as IPlayerCharacter;
+
+        if (player == null)
+        {
+            name = target.TargetName ?? "";
+            world = target.TargetHomeWorld.ValueNullable?.Name.ToString() ?? "";
+            if (name.Length == 0 || world.Length == 0)
+                return false;
+
+            foreach (var obj in Objects)
+            {
+                if (obj is not IPlayerCharacter other)
+                    continue;
+                if (other.Name.ToString() != name)
+                    continue;
+                if ((other.HomeWorld.ValueNullable?.Name.ToString() ?? "") != world)
+                    continue;
+                player = other;
+                break;
+            }
+        }
+
+        if (player != null)
+        {
+            name = player.Name.ToString();
+            world = player.HomeWorld.ValueNullable?.Name.ToString() ?? "";
+            position = player.Position;
+            objectId = player.GameObjectId;
+            return name.Length > 0 && world.Length > 0;
+        }
+
+        return name.Length > 0 && world.Length > 0;
+    }
+
+    private void UploadImages()
+    {
+        byte[]? pixels;
+        int width;
+        int height;
+        lock (gate)
+        {
+            pixels = portraitPixels;
+            width = portraitWidth;
+            height = portraitHeight;
+        }
+
+        if (pixels != null && portrait == null)
+        {
+            var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(width, height);
+            portrait = Textures.CreateFromRaw(spec, pixels, "PetoDex portrait");
+        }
+
+        if (sealPixels != null && seal == null)
+        {
+            var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(sealWidth, sealHeight);
+            seal = Textures.CreateFromRaw(spec, sealPixels, "PetoDex mark");
+        }
+    }
+
+    private void LoadSeal()
+    {
+        try
+        {
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("PetoDex.seal.webp");
+            if (stream == null)
+                return;
+
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            if (Portrait.TryDecodeBytes(memory.ToArray(), out var pixels, out var width, out var height))
+            {
+                CleanSeal(pixels);
+                sealPixels = pixels;
+                sealWidth = width;
+                sealHeight = height;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not load the PetoDex mark.");
+        }
+    }
+
+    private async Task PairAsync()
+    {
+        if (Blocked())
+            return;
+
+        busy = true;
+        status = "Pairing…";
+        await OnFramework(() =>
+        {
+            busy = true;
+            status = "Pairing…";
+        });
+        try
+        {
+            var grant = await api.PairAsync(code, lifetime.Token);
+            await OnFramework(() =>
+            {
+                TokenStore.Save(grant.Token);
+                token = grant.Token;
+                code = "";
+            });
+            await RefreshAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() =>
+            {
+                NoteRetry(ex);
+                status = Friendly(ex);
+            });
+            Log.Warning("PetoDex pairing failed.");
+        }
+        finally
+        {
+            await OnFramework(() => busy = false);
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (token == null)
+            return;
+
+        if (Waiting())
+        {
+            await OnFramework(() => status = WaitStatus());
+            return;
+        }
+
+        busy = true;
+        await OnFramework(() => busy = true);
+        var current = token;
+        try
+        {
+            var list = await api.ListAsync(current, lifetime.Token);
+            await OnFramework(() =>
+            {
+                if (token != current)
+                    return;
+
+                lock (gate)
+                {
+                    cards.Clear();
+                    cards.AddRange(Sanitize(list.Cards));
+                }
+
+                status = cards.Count == 0 ? "Paired. No cards are available." : "Paired. " + cards.Count + " cards.";
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => HandleFailure(ex));
+        }
+        finally
+        {
+            await OnFramework(() => busy = false);
+        }
+    }
+
+    private async Task OpenCardAsync(string id)
+    {
+        if (token == null)
+            return;
+
+        if (Waiting())
+        {
+            status = WaitStatus();
+            cardOpen = false;
+            opening = false;
+            return;
+        }
+
+        openCardId = id;
+        cardBack = false;
+        lock (gate)
+        {
+            openCard = null;
+            portraitPixels = null;
+        }
+
+        portrait?.Dispose();
+        portrait = null;
+
+        var current = token;
+        try
+        {
+            var profile = await api.GetCardAsync(current, id, lifetime.Token);
+            if (profile.Card.ValueKind != JsonValueKind.Object)
+                throw new JsonException();
+
+            byte[]? pixels = null;
+            var width = 0;
+            var height = 0;
+            if (profile.Card.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
+                Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
+
+            var card = profile.Card.Clone();
+            await OnFramework(() =>
+            {
+                if (token != current || openCardId != id)
+                    return;
+
+                lock (gate)
+                {
+                    openCard = card;
+                    portraitPixels = pixels;
+                    portraitWidth = width;
+                    portraitHeight = height;
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() =>
+            {
+                HandleFailure(ex);
+                cardOpen = false;
+                opening = false;
+            });
+        }
+    }
+
+    private void BindSelected()
+    {
+        if (selectedId == null)
+        {
+            Chat.Print("PetoDex: pick a card first.");
+            return;
+        }
+
+        if (!TryTarget(out var name, out var world))
+        {
+            Chat.Print("PetoDex: target a player first.");
+            return;
+        }
+
+        maps.RemoveAll(entry => entry.Key == Key(name, world));
+        maps.Add(new MapEntry(name, world, selectedId));
+        SaveMaps();
+        Chat.Print("PetoDex: bound " + name + " to " + NameOf(selectedId) + ".");
+    }
+
+    private void DrawCardLinks(Vector2 visual)
+    {
+        var rows = maps.Where(entry => entry.CardId == openCardId).ToArray();
+        ImGui.SetCursorScreenPos(visual + new Vector2(22f, 84f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.23f, 0.18f, 0.27f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.41f, 0.31f, 0.23f, 1f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
+        using (fonts.Ui.Push())
+        {
+            ImGui.BeginChild("##card-links", new Vector2(CardFace.Width - 44f, CardFace.Height - 168f), false, ImGuiWindowFlags.NoBackground);
+            try
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
+                ImGui.TextUnformatted("Connections");
+                ImGui.PopStyleColor();
+                ImGui.Spacing();
+
+                if (rows.Length == 0)
+                {
+                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.85f, 0.82f, 0.78f, 1f));
+                    ImGui.TextWrapped("No characters are bound to this card.");
+                    ImGui.PopStyleColor();
+                }
+
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    var entry = rows[i];
+                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.96f, 0.94f, 0.90f, 1f));
+                    ImGui.TextUnformatted(entry.Name);
+                    ImGui.PopStyleColor();
+                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.75f, 0.67f, 0.73f, 1f));
+                    ImGui.TextUnformatted(entry.World);
+                    ImGui.PopStyleColor();
+                    if (ImGui.SmallButton("Remove##card-link-" + i))
+                        Unbind(entry.Name, entry.World);
+                    ImGui.Spacing();
+                }
+            }
+            finally
+            {
+                ImGui.EndChild();
+            }
+        }
+
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor(4);
+    }
+
+    private void Unbind(string name, string world)
+    {
+        maps.RemoveAll(entry => entry.Key == Key(name, world));
+        SaveMaps();
+    }
+
+    private void ClearTarget()
+    {
+        if (!TryTarget(out var name, out var world))
+        {
+            Chat.Print("PetoDex: target a player first.");
+            return;
+        }
+
+        maps.RemoveAll(entry => entry.Key == Key(name, world));
+        SaveMaps();
+        Chat.Print("PetoDex: cleared " + name + ".");
+    }
+
+    private void Disconnect()
+    {
+        token = null;
+        TokenStore.Clear();
+        selectedId = null;
+        openCardId = null;
+        connectionsOpen = false;
+        lock (gate)
+        {
+            cards.Clear();
+            openCard = null;
+            portraitPixels = null;
+        }
+
+        portrait?.Dispose();
+        portrait = null;
+        cardOpen = false;
+        opening = false;
+        status = "Not paired.";
+    }
+
+    private void HandleFailure(Exception ex)
+    {
+        NoteRetry(ex);
+        if (ex is HttpRequestException http && http.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            Disconnect();
+            status = "PetoDex access expired. Pair again.";
+            return;
+        }
+
+        if (ex is HttpRequestException missing && missing.StatusCode == HttpStatusCode.NotFound)
+        {
+            status = "That card is gone. Refresh the list.";
+            return;
+        }
+
+        status = Friendly(ex);
+        Log.Warning("PetoDex request failed.");
+    }
+
+    private static string Friendly(Exception ex)
+    {
+        if (ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests)
+            return "PetoDex asked us to wait a minute.";
+        if (ex is HttpRequestException refused && refused.StatusCode != null)
+            return "PetoDex refused that request.";
+        if (ex is HttpRequestException)
+            return "Could not reach PetoDex.";
+        if (ex is ArgumentException)
+            return "Check the pairing code.";
+        if (ex is JsonException)
+            return "PetoDex sent a reply we could not read.";
+        return "PetoDex request failed.";
+    }
+
+    private bool Blocked() => busy || Waiting();
+
+    private bool Waiting() => DateTimeOffset.UtcNow < retryAfter;
+
+    private string WaitStatus() => "PetoDex asked us to wait a minute.";
+
+    private void NoteRetry(Exception ex)
+    {
+        if (ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests)
+            retryAfter = DateTimeOffset.UtcNow.AddMinutes(1);
+    }
+
+    private async Task OnFramework(Action action)
+    {
+        if (lifetime.IsCancellationRequested || Framework.IsFrameworkUnloading)
+            return;
+
+        if (Framework.IsInFrameworkUpdateThread)
+        {
+            action();
+            return;
+        }
+
+        await Framework.RunOnFrameworkThread(() =>
+        {
+            if (!lifetime.IsCancellationRequested)
+                action();
+        });
+    }
+
+    private static List<Companion.Summary> Sanitize(List<Companion.Summary>? source)
+    {
+        var clean = new List<Companion.Summary>();
+        if (source == null)
+            return clean;
+
+        foreach (var card in source)
+        {
+            if (card == null || string.IsNullOrWhiteSpace(card.Id))
+                continue;
+
+            var name = string.IsNullOrWhiteSpace(card.DisplayName) ? card.Id : card.DisplayName;
+            clean.Add(new Companion.Summary(card.Id, name));
+        }
+
+        return clean;
+    }
+
+    private string TargetLabel()
+    {
+        return TryTarget(out var name, out var world) ? name + " @ " + world : "";
+    }
+
+    private static bool TryTarget(out string name, out string world)
+    {
+        name = "";
+        world = "";
+        if (Targets.Target is not IPlayerCharacter player)
+            return false;
+
+        name = player.Name.ToString();
+        world = player.HomeWorld.ValueNullable?.Name.ToString() ?? "";
+        return name.Length > 0 && world.Length > 0;
+    }
+
+    private string NameOf(string id)
+    {
+        lock (gate)
+            return cards.FirstOrDefault(card => card.Id == id)?.DisplayName ?? id;
+    }
+
+    private static string Key(string name, string world) => name.Trim() + "@" + world.Trim();
+
+    private static void CleanSeal(byte[] pixels)
+    {
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            var peak = Math.Max(pixels[i], Math.Max(pixels[i + 1], pixels[i + 2]));
+            var alpha = pixels[i + 3];
+            if (alpha < 28 || (alpha < 90 && peak < 36))
+            {
+                pixels[i] = 0;
+                pixels[i + 1] = 0;
+                pixels[i + 2] = 0;
+                pixels[i + 3] = 0;
+                continue;
+            }
+
+            pixels[i + 3] = (byte)Math.Min(255, (int)(alpha * 1.2f + 10f));
+        }
+    }
+
+    private void LoadMaps()
+    {
+        try
+        {
+            if (!File.Exists(mapPath))
+                return;
+
+            var saved = JsonSerializer.Deserialize<List<MapEntry>>(File.ReadAllText(mapPath));
+            if (saved == null)
+                return;
+
+            maps.Clear();
+            maps.AddRange(saved.Where(entry => entry.Name.Length > 0 && entry.World.Length > 0 && entry.CardId.Length > 0));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not read PetoDex mappings.");
+        }
+    }
+
+    private void SaveMaps()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(mapPath)!);
+            File.WriteAllText(mapPath, JsonSerializer.Serialize(maps));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not save PetoDex mappings.");
+        }
+    }
+
+    private sealed record MapEntry(string Name, string World, string CardId)
+    {
+        public string Key => Plugin.Key(Name, World);
+    }
+}

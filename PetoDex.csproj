@@ -1,0 +1,18 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Author>Shia</Author>
+    <Name>PetoDex</Name>
+    <Punchline>Shows a PetoDex card for a mapped player.</Punchline>
+    <Tags>ui;roleplay;cards</Tags>
+    <RepoUrl>https://github.com/Chomuqo/PetoDex</RepoUrl>
+    <Description>Reads PetoDex cards through the companion API and shows a mapped card on your own screen. Nothing about it is sent to the game server.</Description>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+    <EmbeddedResource Include="seal.webp" />
+  </ItemGroup>
+</Project>
