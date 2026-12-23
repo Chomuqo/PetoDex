@@ -26,6 +26,8 @@ internal static class CompanionUi
 
     public readonly record struct Binding(string Name, string World, string CardId, string CardName);
 
+    public readonly record struct DeckView(string? CardId, string OwnerName, IReadOnlyList<Deck.Card> Cards, bool Loading);
+
     private static int tab;
     private static string? bindCardId;
     private static string cardFilter = "";
@@ -56,7 +58,8 @@ internal static class CompanionUi
         Action<string, string> onUnbind,
         IReadOnlyCollection<string> favorites,
         IReadOnlyCollection<string> seen,
-        Action<string> onFavorite)
+        Action<string> onFavorite,
+        Action onCollection)
     {
         ImGui.SetNextWindowSize(new Vector2(460f, 700f), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new Vector2(430f, 580f), new Vector2(640f, 920f));
@@ -96,7 +99,7 @@ internal static class CompanionUi
                             if (!paired)
                                 DrawPairing(ref code, busy, onPair);
                             else
-                                DrawHome(cards, selectedId, bindings, target, selectedName, busy, onRefresh, onDisconnect, onSelect, onOpen, onBind, onClear, onUnbind, favorites, seen, onFavorite);
+                                DrawHome(cards, selectedId, bindings, target, selectedName, busy, onRefresh, onDisconnect, onSelect, onOpen, onBind, onClear, onUnbind, favorites, seen, onFavorite, onCollection);
                         }
                         finally
                         {
@@ -296,7 +299,7 @@ internal static class CompanionUi
         ImGui.Dummy(new Vector2(0f, 14f));
         Caption("PAIRING CODE");
         ImGui.SetNextItemWidth(-1f);
-        var submit = ImGui.InputText("##code", ref code, 64, ImGuiInputTextFlags.EnterReturnsTrue);
+        var submit = ImGui.InputText("##code", ref code, 128, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.Dummy(new Vector2(0f, 8f));
         if ((GoldButton("Pair", new Vector2(-1f, 36f), primary: true) || submit) && !busy)
             onPair();
@@ -320,7 +323,8 @@ internal static class CompanionUi
         Action<string, string> onUnbind,
         IReadOnlyCollection<string> favorites,
         IReadOnlyCollection<string> seen,
-        Action<string> onFavorite)
+        Action<string> onFavorite,
+        Action onCollection)
     {
         DrawTabs();
         ImGui.Dummy(new Vector2(0f, 8f));
@@ -329,7 +333,7 @@ internal static class CompanionUi
         else if (tab == 2)
             DrawOptions(busy, onRefresh, onDisconnect);
         else
-            DrawCards(cards, selectedId, target, selectedName, busy, onRefresh, onSelect, onOpen, onBind, onClear, favorites, seen, onFavorite);
+            DrawCards(cards, selectedId, target, selectedName, busy, onRefresh, onSelect, onOpen, onBind, onClear, favorites, seen, onFavorite, onCollection);
     }
 
     private static void DrawTabs()
@@ -358,13 +362,16 @@ internal static class CompanionUi
         Action onClear,
         IReadOnlyCollection<string> favorites,
         IReadOnlyCollection<string> seen,
-        Action<string> onFavorite)
+        Action<string> onFavorite,
+        Action onCollection)
     {
-        if (GoldButton("Refresh", new Vector2(118f, 30f), primary: false) && !busy)
+        if (GoldButton("Refresh", new Vector2(100f, 30f), primary: false) && !busy)
             onRefresh();
         ImGui.SameLine();
-        if (GoldButton(favoritesOnly ? "Favorites" : "All cards", new Vector2(118f, 30f), favoritesOnly))
+        if (GoldButton(favoritesOnly ? "Favorites" : "All cards", new Vector2(100f, 30f), favoritesOnly))
             favoritesOnly = !favoritesOnly;
+        ImGui.SameLine();
+        DisabledButton("Collection  W.I.P.", new Vector2(148f, 30f));
 
         ImGui.Dummy(new Vector2(0f, 8f));
         Caption("DEX");
@@ -630,6 +637,17 @@ internal static class CompanionUi
         ImGui.EndGroup();
         ImGui.SetCursorScreenPos(pos + new Vector2(0f, height + 4f));
         ImGui.Dummy(new Vector2(width, 0f));
+    }
+
+    private static void DisabledButton(string label, Vector2 size)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        ImGui.InvisibleButton("##disabled-" + label, size);
+        draw.AddRectFilled(pos, pos + size, Color(Rgb(0x2A, 0x24, 0x30)), 8f);
+        draw.AddRect(pos, pos + size, Color(Rgb(0x5A, 0x4C, 0x58)), 8f, ImDrawFlags.None, 1.2f);
+        var textSize = ImGui.CalcTextSize(label);
+        draw.AddText(pos + (size - textSize) * 0.5f, Color(Mute), label);
     }
 
     private static bool GoldButton(string label, Vector2 size, bool primary)

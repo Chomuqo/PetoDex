@@ -153,6 +153,78 @@ internal static class CardFace
     public static void ResetBack()
     {
         recordScroll = 0f;
+        facetScroll = 0f;
+    }
+
+    public static void DrawFacet(
+        ImDrawListPtr draw,
+        Vector2 origin,
+        JsonElement card,
+        string owner,
+        string title,
+        string body,
+        bool filled,
+        IDalamudTextureWrap? portrait,
+        int portraitWidth,
+        int portraitHeight,
+        CardFonts fonts,
+        Vector2 tilt,
+        bool showPortrait)
+    {
+        var plane = new Plane(origin, Width, Height, tilt);
+        DrawChrome(draw, plane, card, 1f);
+        DrawOnPlane(draw, plane, fonts.Body, 14f, owner, new Vector2(Width * 0.5f, 28f), Label);
+        DrawOnPlane(draw, plane, fonts.Name, 30f, title, new Vector2(Width * 0.5f, 52f), Ink);
+
+        var textTop = 108f;
+        if (showPortrait)
+        {
+            const float diameter = 168f;
+            var portraitLocal = new Vector2((Width - diameter) * 0.5f, 100f);
+            DrawWarpedDisc(draw, plane, portraitLocal, diameter, Color(PortraitBack), default, Vector2.Zero, Vector2.Zero, false);
+            if (portrait != null && portraitWidth > 0 && portraitHeight > 0)
+            {
+                CoverUv(portraitWidth, portraitHeight, out var uv0, out var uv1);
+                DrawWarpedDisc(draw, plane, portraitLocal, diameter, 0xFFFFFFFF, portrait.Handle, uv0, uv1, true);
+            }
+
+            DrawDiscRing(draw, plane, portraitLocal + new Vector2(diameter * 0.5f), diameter * 0.5f, Color(Ring), 3f);
+            textTop = 286f;
+        }
+
+        var lines = WrapLines(fonts.Body, 16f, filled ? body : "This page is still blank.", Width - 64f);
+        var viewBottom = Height - 36f;
+        var mouse = ImGui.GetMousePos();
+        var over = mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X <= origin.X + Width && mouse.Y <= origin.Y + Height;
+        if (over)
+            facetScroll -= ImGui.GetIO().MouseWheel * 28f;
+
+        var content = lines.Count * 22f;
+        facetScroll = Math.Clamp(facetScroll, 0f, Math.Max(0f, content - (viewBottom - textTop)));
+
+        var clipMin = plane.Project(24f, textTop);
+        var clipMax = clipMin;
+        foreach (var corner in new[]
+        {
+            plane.Project(Width - 24f, textTop),
+            plane.Project(Width - 24f, viewBottom),
+            plane.Project(24f, viewBottom),
+        })
+        {
+            clipMin = Vector2.Min(clipMin, corner);
+            clipMax = Vector2.Max(clipMax, corner);
+        }
+
+        draw.PushClipRect(clipMin, clipMax, true);
+        var y = textTop - facetScroll;
+        foreach (var line in lines)
+        {
+            if (y + 18f >= textTop && y <= viewBottom)
+                DrawOnPlane(draw, plane, fonts.Body, 16f, line, new Vector2(Width * 0.5f, y), filled ? Ink : InkSoft);
+            y += 22f;
+        }
+
+        draw.PopClipRect();
     }
 
     public static void DrawBack(JsonElement card, CardFonts fonts, Vector2 tilt, float scaleX = 1f, bool showRecord = true)
@@ -689,6 +761,7 @@ internal static class CardFace
     }
 
     private static float recordScroll;
+    private static float facetScroll;
 
     private static void DrawRecord(ImDrawListPtr draw, Plane plane, JsonElement card, CardFonts fonts)
     {

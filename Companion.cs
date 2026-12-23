@@ -40,7 +40,7 @@ public sealed class Companion : IDisposable
 
     public async Task<Grant> PairAsync(string code, CancellationToken ct = default)
     {
-        code = code.Trim();
+        code = CleanCode(code);
         if (demo ? code != "DEMO-ONLY" : !Regex.IsMatch(code, @"\APD1-[A-Za-z0-9_-]{32}\z"))
             throw new ArgumentException("Check the pairing code or environment.");
         using var content = new StringContent(JsonSerializer.Serialize(new { code }), Encoding.UTF8, "application/json");
@@ -51,6 +51,21 @@ public sealed class Companion : IDisposable
         Validate(grant.Token);
         return grant;
     }
+    public static string CleanCode(string code)
+    {
+        var cleaned = new StringBuilder(code.Length);
+        foreach (var ch in code)
+        {
+            if (char.IsWhiteSpace(ch) || ch is '\u200B' or '\u200C' or '\u200D' or '\uFEFF' or '\u00A0')
+                continue;
+            cleaned.Append(ch is '\u2010' or '\u2011' or '\u2012' or '\u2013' or '\u2014' or '\u2212' ? '-' : ch);
+        }
+
+        var text = cleaned.ToString();
+        var match = Regex.Match(text, @"PD1-[A-Za-z0-9_-]{32}");
+        return match.Success ? match.Value : text;
+    }
+
     public bool AcceptsToken(string? token)
     {
         if (string.IsNullOrEmpty(token))

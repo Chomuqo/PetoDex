@@ -44,11 +44,17 @@ public sealed class Plugin : IDalamudPlugin
     private readonly string dexPath;
     private readonly HashSet<string> favorites = [];
     private readonly HashSet<string> seen = [];
+    private readonly List<Deck.Card> deckCards = [];
+    private string? deckId;
+    private string deckOwner = "";
+    private bool deckLoading;
+    private string? openFacetId;
     private readonly List<Companion.Summary> cards = [];
     private readonly List<MapEntry> maps = [];
     private readonly object gate = new();
 
     private bool windowOpen = true;
+    private bool collectionOpen;
     private bool cardOpen;
     private bool cardBack;
     private bool connectionsOpen;
@@ -187,6 +193,8 @@ public sealed class Plugin : IDalamudPlugin
             UploadImages();
             if (windowOpen)
                 DrawWindow();
+            if (collectionOpen)
+                DrawCollection();
             if (cardOpen)
                 DrawCard();
         }
@@ -241,7 +249,45 @@ public sealed class Plugin : IDalamudPlugin
             Unbind,
             favorites,
             seen,
-            ToggleFavorite);
+            ToggleFavorite,
+            () => collectionOpen = true);
+    }
+
+    private void DrawCollection()
+    {
+        Companion.Summary[] list;
+        lock (gate)
+            list = cards.ToArray();
+
+        CollectionBook.Draw(
+            ref collectionOpen,
+            fonts,
+            list,
+            DeckUnlocked,
+            new CompanionUi.DeckView(deckId, deckOwner, deckCards, deckLoading),
+            Blocked(),
+            id =>
+            {
+                if (!Blocked())
+                    _ = OpenDeckAsync(id);
+            },
+            OpenFromScreen,
+            OpenFacet);
+    }
+
+    private bool DeckUnlocked(string cardId)
+    {
+        if (!TryLocal(out var name, out var world))
+            return false;
+
+        var key = Key(name, world);
+        foreach (var entry in maps)
+        {
+            if (entry.CardId == cardId && entry.Key == key)
+                return true;
+        }
+
+        return false;
     }
 
     private void DrawCard()
@@ -330,6 +376,12 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.SetCursorPos(new Vector2(16, 16));
             ImGui.TextUnformatted("Loading…");
             ImGui.End();
+            return;
+        }
+
+        if (openFacetId != null)
+        {
+            DrawFacetCard(card.Value);
             return;
         }
 
@@ -593,6 +645,7 @@ public sealed class Plugin : IDalamudPlugin
         restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
         opening = true;
         openTime = 0f;
+        openFacetId = null;
         cardBack = false;
         flipping = false;
         connectionsOpen = false;
@@ -801,6 +854,179 @@ public sealed class Plugin : IDalamudPlugin
         finally
         {
             await OnFramework(() => busy = false);
+        }
+    }
+
+    private async Task OpenDeckAsync(string id)
+    {
+        if (token == null || !DeckUnlocked(id))
+            return;
+
+        if (Waiting())
+        {
+            status = WaitStatus();
+            return;
+        }
+
+        deckId = id;
+        deckOwner = NameOf(id);
+        deckLoading = true;
+        deckCards.Clear();
+
+        var current = token;
+        try
+        {
+            var profile = await api.GetCardAsync(current, id, lifetime.Token);
+            if (profile.Card.ValueKind != JsonValueKind.Object)
+                throw new JsonException();
+
+            byte[]? pixels = null;
+            var width = 0;
+            var height = 0;
+            if (profile.Card.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
+                Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
+
+            var card = profile.Card.Clone();
+            var built = Deck.Build(card);
+            var loadedAlts = ReadAlts(card);
+            await OnFramework(() =>
+            {
+                if (token != current || deckId != id)
+                {
+                    foreach (var alt in loadedAlts)
+                        alt.Texture?.Dispose();
+                    return;
+                }
+
+                ClearAlts();
+                alts.AddRange(loadedAlts);
+                viewingAlt = -1;
+                deckCards.Clear();
+                deckCards.AddRange(built);
+                deckLoading = false;
+                if (cardOpen && openCardId != id)
+                {
+                    cardOpen = false;
+                    openFacetId = null;
+                }
+
+                MarkSeen(id);
+                lock (gate)
+                {
+                    openCardId = id;
+                    openCard = card;
+                    portraitPixels = pixels;
+                    portraitWidth = width;
+                    portraitHeight = height;
+                }
+
+                portrait?.Dispose();
+                portrait = null;
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            deckLoading = false;
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() =>
+            {
+                deckLoading = false;
+                deckCards.Clear();
+                HandleFailure(ex);
+            });
+        }
+    }
+
+    private void OpenFacet(string facetId)
+    {
+        if (deckId == null || openCard == null || !DeckUnlocked(deckId))
+            return;
+
+        var facet = deckCards.Find(card => card.Id == facetId);
+        if (facet == null || facet.General)
+            return;
+
+        openFacetId = facet.Id;
+        openCardId = deckId;
+        cardBack = false;
+        flipping = false;
+        connectionsOpen = false;
+        altsOpen = false;
+        opening = false;
+        placeCard = true;
+        cardOpen = true;
+        CardFace.ResetBack();
+        var view = ImGui.GetMainViewport();
+        restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
+    }
+
+    private void DrawFacetCard(JsonElement card)
+    {
+        var facet = deckCards.Find(item => item.Id == openFacetId);
+        if (facet == null)
+        {
+            cardOpen = false;
+            openFacetId = null;
+            ImGui.End();
+            return;
+        }
+
+        if (!flipping)
+            cardPos = ImGui.GetWindowPos();
+        var visual = VisualOrigin(cardPos);
+        UpdateTilt(ImGui.GetIO().DeltaTime, CardFace.Width, visual, false);
+        CardFace.DrawShadow(ImGui.GetBackgroundDrawList(), visual, tilt, hoverLift);
+        ImGui.SetCursorScreenPos(visual);
+        CardFace.DrawFacet(
+            ImGui.GetWindowDrawList(),
+            visual,
+            card,
+            deckOwner,
+            facet.Title,
+            facet.Body,
+            facet.Filled,
+            portrait,
+            portraitWidth,
+            portraitHeight,
+            fonts,
+            tilt,
+            facet.Id == "likeness");
+        ImGui.Dummy(new Vector2(CardFace.Width, CardFace.Height));
+        CardFace.DrawEffects(ImGui.GetWindowDrawList(), visual, CardFace.Width, CardFace.Height, tilt, (float)ImGui.GetTime(), cardHover, burst);
+
+        if (CardFace.DrawClose(visual, tilt))
+        {
+            cardOpen = false;
+            openFacetId = null;
+        }
+
+        if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.LeftArrow))
+            StepFacet(-1);
+        if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.RightArrow))
+            StepFacet(1);
+
+        ImGui.End();
+    }
+
+    private void StepFacet(int direction)
+    {
+        if (deckCards.Count == 0 || openFacetId == null)
+            return;
+
+        var index = deckCards.FindIndex(card => card.Id == openFacetId);
+        if (index < 0)
+            index = 0;
+
+        for (var step = 1; step <= deckCards.Count; step++)
+        {
+            var next = deckCards[(index + direction * step + deckCards.Count * 4) % deckCards.Count];
+            if (next.General)
+                continue;
+            openFacetId = next.Id;
+            CardFace.ResetBack();
+            return;
         }
     }
 
@@ -1030,6 +1256,9 @@ public sealed class Plugin : IDalamudPlugin
             foreach (var id in saved.Seen ?? [])
                 if (!string.IsNullOrWhiteSpace(id))
                     seen.Add(id);
+            foreach (var id in saved.Collected ?? [])
+                if (!string.IsNullOrWhiteSpace(id))
+                    seen.Add(id);
         }
         catch (Exception ex)
         {
@@ -1193,6 +1422,12 @@ public sealed class Plugin : IDalamudPlugin
         portrait?.Dispose();
         portrait = null;
         ClearAlts();
+        deckCards.Clear();
+        deckId = null;
+        deckOwner = "";
+        deckLoading = false;
+        openFacetId = null;
+        collectionOpen = false;
         cardOpen = false;
         opening = false;
         altsOpen = false;
@@ -1224,12 +1459,14 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests)
             return "PetoDex asked us to wait a minute.";
-        if (ex is HttpRequestException refused && refused.StatusCode != null)
+        if (ex is HttpRequestException refused && refused.StatusCode == HttpStatusCode.Unauthorized)
+            return "That pairing code was expired, already used, or replaced.";
+        if (ex is HttpRequestException refusedRequest && refusedRequest.StatusCode != null)
             return "PetoDex refused that request.";
         if (ex is HttpRequestException)
             return "Could not reach PetoDex.";
         if (ex is ArgumentException)
-            return "Check the pairing code.";
+            return "That pairing code is not in the expected form.";
         if (ex is JsonException)
             return "PetoDex sent a reply we could not read.";
         return "PetoDex request failed.";
@@ -1286,6 +1523,18 @@ public sealed class Plugin : IDalamudPlugin
     private string TargetLabel()
     {
         return TryTarget(out var name, out var world) ? name + " @ " + world : "";
+    }
+
+    private static bool TryLocal(out string name, out string world)
+    {
+        name = "";
+        world = "";
+        if (Objects.LocalPlayer is not IPlayerCharacter player)
+            return false;
+
+        name = player.Name.ToString();
+        world = player.HomeWorld.ValueNullable?.Name.ToString() ?? "";
+        return name.Length > 0 && world.Length > 0;
     }
 
     private static bool TryTarget(out string name, out string world)
@@ -1360,7 +1609,7 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private sealed record DexState(string[] Favorites, string[] Seen);
+    private sealed record DexState(string[] Favorites, string[] Seen, string[]? Collected = null);
 
     private sealed class AltFace
     {
