@@ -169,18 +169,26 @@ internal static class CardFace
         int portraitHeight,
         CardFonts fonts,
         Vector2 tilt,
-        bool showPortrait)
+        bool showPortrait,
+        float scale = 1f,
+        bool preview = false)
     {
-        var plane = new Plane(origin, Width, Height, tilt);
-        DrawChrome(draw, plane, card, 1f);
-        DrawOnPlane(draw, plane, fonts.Body, 14f, owner, new Vector2(Width * 0.5f, 28f), Label);
-        DrawOnPlane(draw, plane, fonts.Name, 30f, title, new Vector2(Width * 0.5f, 52f), Ink);
+        scale = Math.Clamp(scale, 0.04f, 1.2f);
+        var width = Width * scale;
+        var height = Height * scale;
+        var plane = new Plane(origin, width, height, tilt);
+        DrawChrome(draw, plane, card, scale);
+        if (scale < 0.38f)
+            return;
 
-        var textTop = 108f;
+        DrawOnPlane(draw, plane, fonts.Body, 14f * scale, owner, new Vector2(width * 0.5f, 28f * scale), Label);
+        DrawOnPlane(draw, plane, fonts.Name, 30f * scale, title, new Vector2(width * 0.5f, 52f * scale), Ink);
+
+        var textTop = 108f * scale;
         if (showPortrait)
         {
-            const float diameter = 168f;
-            var portraitLocal = new Vector2((Width - diameter) * 0.5f, 100f);
+            var diameter = 168f * scale;
+            var portraitLocal = new Vector2((width - diameter) * 0.5f, 100f * scale);
             DrawWarpedDisc(draw, plane, portraitLocal, diameter, Color(PortraitBack), default, Vector2.Zero, Vector2.Zero, false);
             if (portrait != null && portraitWidth > 0 && portraitHeight > 0)
             {
@@ -188,27 +196,33 @@ internal static class CardFace
                 DrawWarpedDisc(draw, plane, portraitLocal, diameter, 0xFFFFFFFF, portrait.Handle, uv0, uv1, true);
             }
 
-            DrawDiscRing(draw, plane, portraitLocal + new Vector2(diameter * 0.5f), diameter * 0.5f, Color(Ring), 3f);
-            textTop = 286f;
+            DrawDiscRing(draw, plane, portraitLocal + new Vector2(diameter * 0.5f), diameter * 0.5f, Color(Ring), Math.Max(1.2f, 3f * scale));
+            textTop = 286f * scale;
         }
 
-        var lines = WrapLines(fonts.Body, 16f, filled ? body : "This page is still blank.", Width - 64f);
-        var viewBottom = Height - 36f;
-        var mouse = ImGui.GetMousePos();
-        var over = mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X <= origin.X + Width && mouse.Y <= origin.Y + Height;
-        if (over)
-            facetScroll -= ImGui.GetIO().MouseWheel * 28f;
+        var lines = WrapLines(fonts.Body, 16f * scale, filled ? body : "This page is still blank.", width - 64f * scale);
+        var viewBottom = height - 36f * scale;
+        var lineStep = 22f * scale;
+        var scroll = 0f;
+        if (!preview)
+        {
+            var mouse = ImGui.GetMousePos();
+            var over = mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X <= origin.X + width && mouse.Y <= origin.Y + height;
+            if (over)
+                facetScroll -= ImGui.GetIO().MouseWheel * 28f;
 
-        var content = lines.Count * 22f;
-        facetScroll = Math.Clamp(facetScroll, 0f, Math.Max(0f, content - (viewBottom - textTop)));
+            var content = lines.Count * lineStep;
+            facetScroll = Math.Clamp(facetScroll, 0f, Math.Max(0f, content - (viewBottom - textTop)));
+            scroll = facetScroll;
+        }
 
-        var clipMin = plane.Project(24f, textTop);
+        var clipMin = plane.Project(24f * scale, textTop);
         var clipMax = clipMin;
         foreach (var corner in new[]
         {
-            plane.Project(Width - 24f, textTop),
-            plane.Project(Width - 24f, viewBottom),
-            plane.Project(24f, viewBottom),
+            plane.Project(width - 24f * scale, textTop),
+            plane.Project(width - 24f * scale, viewBottom),
+            plane.Project(24f * scale, viewBottom),
         })
         {
             clipMin = Vector2.Min(clipMin, corner);
@@ -216,12 +230,12 @@ internal static class CardFace
         }
 
         draw.PushClipRect(clipMin, clipMax, true);
-        var y = textTop - facetScroll;
+        var y = textTop - scroll;
         foreach (var line in lines)
         {
-            if (y + 18f >= textTop && y <= viewBottom)
-                DrawOnPlane(draw, plane, fonts.Body, 16f, line, new Vector2(Width * 0.5f, y), filled ? Ink : InkSoft);
-            y += 22f;
+            if (y + 18f * scale >= textTop && y <= viewBottom)
+                DrawOnPlane(draw, plane, fonts.Body, 16f * scale, line, new Vector2(width * 0.5f, y), filled ? Ink : InkSoft);
+            y += lineStep;
         }
 
         draw.PopClipRect();

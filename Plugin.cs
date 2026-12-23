@@ -45,10 +45,20 @@ public sealed class Plugin : IDalamudPlugin
     private readonly HashSet<string> favorites = [];
     private readonly HashSet<string> seen = [];
     private readonly List<Deck.Card> deckCards = [];
+    private readonly Dictionary<string, GalleryFace> gallery = [];
+    private readonly Dictionary<string, Task<(JsonElement Card, byte[]? Pixels, int Width, int Height)>> cardFetches = [];
+    private bool galleryLoading;
+    private long listRevision = -1;
+    private string listCacheTag = "";
+    private bool cacheVerified;
+    private bool syncing;
+    private bool wasDisplaying;
+    private DateTimeOffset lastRevisionCheck;
     private string? deckId;
     private string deckOwner = "";
     private bool deckLoading;
     private string? openFacetId;
+    private bool facetBack;
     private readonly List<Companion.Summary> cards = [];
     private readonly List<MapEntry> maps = [];
     private readonly object gate = new();
@@ -195,8 +205,11 @@ public sealed class Plugin : IDalamudPlugin
                 DrawWindow();
             if (collectionOpen)
                 DrawCollection();
+            if (collectionOpen && cacheVerified && !galleryLoading && token != null && !Waiting() && GalleryIncomplete())
+                _ = LoadGalleryAsync();
             if (cardOpen)
                 DrawCard();
+            TickSync();
         }
         catch (Exception ex)
         {
@@ -222,7 +235,7 @@ public sealed class Plugin : IDalamudPlugin
             token != null,
             Blocked(),
             ref code,
-            list,
+            cacheVerified ? list : [],
             selectedId,
             bindings,
             TargetLabel(),
@@ -259,12 +272,28 @@ public sealed class Plugin : IDalamudPlugin
         lock (gate)
             list = cards.ToArray();
 
+        GalleryFace[] faces;
+        lock (gate)
+            faces = gallery.Values.ToArray();
+
+        JsonElement? profile = null;
+        lock (gate)
+        {
+            if (deckId != null && openCardId == deckId)
+                profile = openCard;
+        }
+
         CollectionBook.Draw(
             ref collectionOpen,
             fonts,
-            list,
-            DeckUnlocked,
+            seal,
+            cacheVerified ? list : [],
+            cacheVerified ? faces : [],
             new CompanionUi.DeckView(deckId, deckOwner, deckCards, deckLoading),
+            profile,
+            portrait,
+            portraitWidth,
+            portraitHeight,
             Blocked(),
             id =>
             {
@@ -273,21 +302,6 @@ public sealed class Plugin : IDalamudPlugin
             },
             OpenFromScreen,
             OpenFacet);
-    }
-
-    private bool DeckUnlocked(string cardId)
-    {
-        if (!TryLocal(out var name, out var world))
-            return false;
-
-        var key = Key(name, world);
-        foreach (var entry in maps)
-        {
-            if (entry.CardId == cardId && entry.Key == key)
-                return true;
-        }
-
-        return false;
     }
 
     private void DrawCard()
@@ -371,10 +385,10 @@ public sealed class Plugin : IDalamudPlugin
         lock (gate)
             card = openCard;
 
-        if (card == null)
+        if (!cacheVerified || card == null)
         {
             ImGui.SetCursorPos(new Vector2(16, 16));
-            ImGui.TextUnformatted("Loading…");
+            ImGui.TextUnformatted(cacheVerified ? "Loading…" : "Checking PetoDex…");
             ImGui.End();
             return;
         }
@@ -556,7 +570,7 @@ public sealed class Plugin : IDalamudPlugin
         lock (gate)
             card = openCard;
 
-        if (card == null)
+        if (!cacheVerified || card == null)
             return;
 
         openTime += ImGui.GetIO().DeltaTime;
@@ -746,6 +760,340 @@ public sealed class Plugin : IDalamudPlugin
             var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(sealWidth, sealHeight);
             seal = Textures.CreateFromRaw(spec, sealPixels, "PetoDex mark");
         }
+
+        GalleryFace[] faces;
+        lock (gate)
+            faces = gallery.Values.ToArray();
+        foreach (var face in faces)
+        {
+            if (face.Pixels != null && face.Texture == null && face.Width > 0 && face.Height > 0)
+            {
+                var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(face.Width, face.Height);
+                var created = Textures.CreateFromRaw(spec, face.Pixels, "PetoDex gallery");
+                lock (gate)
+                {
+                    if (gallery.TryGetValue(face.Id, out var current) && ReferenceEquals(current, face) && face.Texture == null)
+                        face.Texture = created;
+                    else
+                        created.Dispose();
+                }
+            }
+        }
+    }
+
+    private bool GalleryIncomplete()
+    {
+        lock (gate)
+        {
+            foreach (var card in cards)
+            {
+                if (!string.IsNullOrWhiteSpace(card.Id) && !gallery.ContainsKey(card.Id))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task LoadGalleryAsync()
+    {
+        if (galleryLoading || token == null)
+            return;
+
+        galleryLoading = true;
+        var current = token;
+        try
+        {
+            Companion.Summary[] list;
+            lock (gate)
+                list = cards.ToArray();
+
+            var missing = new List<string>();
+            foreach (var summary in list)
+            {
+                var id = summary.Id;
+                if (string.IsNullOrWhiteSpace(id))
+                    continue;
+                lock (gate)
+                {
+                    if (!gallery.ContainsKey(id))
+                        missing.Add(id);
+                }
+            }
+
+            using var slots = new SemaphoreSlim(4);
+            var tasks = new List<Task>(missing.Count);
+            foreach (var id in missing)
+                tasks.Add(LoadGalleryCardAsync(current, id, slots));
+            await Task.WhenAll(tasks);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => HandleFailure(ex));
+        }
+        finally
+        {
+            galleryLoading = false;
+        }
+    }
+
+    private async Task LoadGalleryCardAsync(string current, string id, SemaphoreSlim slots)
+    {
+        await slots.WaitAsync(lifetime.Token);
+        try
+        {
+            if (token != current || Waiting())
+                return;
+
+            lock (gate)
+            {
+                if (gallery.ContainsKey(id))
+                    return;
+            }
+
+            var fetched = await FetchCardAsync(current, id);
+            var card = fetched.Card;
+            var pixels = fetched.Pixels;
+            var width = fetched.Width;
+            var height = fetched.Height;
+            await OnFramework(() =>
+            {
+                if (token != current)
+                    return;
+                lock (gate)
+                {
+                    if (gallery.ContainsKey(id))
+                        return;
+                    gallery[id] = new GalleryFace
+                    {
+                        Id = id,
+                        Card = card,
+                        Pixels = pixels,
+                        Width = width,
+                        Height = height,
+                    };
+                }
+            });
+        }
+        finally
+        {
+            slots.Release();
+        }
+    }
+
+    private void RememberCard(string id, JsonElement card, byte[]? pixels, int width, int height)
+    {
+        var name = "";
+        if (card.TryGetProperty("displayName", out var display) && display.ValueKind == JsonValueKind.String)
+            name = display.GetString()?.Trim() ?? "";
+
+        lock (gate)
+        {
+            if (gallery.TryGetValue(id, out var previous))
+                previous.Texture?.Dispose();
+
+            gallery[id] = new GalleryFace
+            {
+                Id = id,
+                Card = card,
+                Pixels = pixels,
+                Width = width,
+                Height = height,
+            };
+
+            if (name.Length > 0)
+            {
+                for (var i = 0; i < cards.Count; i++)
+                {
+                    if (cards[i].Id == id)
+                    {
+                        cards[i] = cards[i] with { DisplayName = name };
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (deckId == id)
+        {
+            if (name.Length > 0)
+                deckOwner = name;
+            deckCards.Clear();
+            deckCards.AddRange(Deck.Build(card));
+        }
+    }
+
+    private async Task<(JsonElement Card, byte[]? Pixels, int Width, int Height)> FetchCardAsync(string token, string id)
+    {
+        Task<(JsonElement Card, byte[]? Pixels, int Width, int Height)> pending;
+        lock (gate)
+        {
+            if (cardFetches.TryGetValue(id, out var existing))
+            {
+                pending = existing;
+            }
+            else if (gallery.TryGetValue(id, out var face))
+            {
+                return (face.Card, face.Pixels, face.Width, face.Height);
+            }
+            else
+            {
+                pending = FetchCardCoreAsync(token, id);
+                cardFetches[id] = pending;
+            }
+        }
+
+        try
+        {
+            return await pending;
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (cardFetches.TryGetValue(id, out var current) && current == pending)
+                    cardFetches.Remove(id);
+            }
+        }
+    }
+
+    private async Task<(JsonElement Card, byte[]? Pixels, int Width, int Height)> FetchCardCoreAsync(string token, string id)
+    {
+        try
+        {
+            var profile = await api.GetCardAsync(token, id, lifetime.Token);
+            if (profile.Card.ValueKind != JsonValueKind.Object)
+                throw new JsonException();
+
+            byte[]? pixels = null;
+            var width = 0;
+            var height = 0;
+            if (profile.Card.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
+                Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
+
+            return (profile.Card.Clone(), pixels, width, height);
+        }
+        catch
+        {
+            throw;
+        }
+    }
+
+    private async Task RefreshCachedCardAsync(string id)
+    {
+        if (token == null || Waiting())
+            return;
+
+        lock (gate)
+        {
+            if (gallery.ContainsKey(id) && !cardFetches.ContainsKey(id))
+                return;
+        }
+
+        var current = token;
+        try
+        {
+            var fetched = await FetchCardAsync(current, id);
+            var loadedAlts = ReadAlts(fetched.Card);
+            await OnFramework(() =>
+            {
+                if (token != current)
+                {
+                    foreach (var alt in loadedAlts)
+                        alt.Texture?.Dispose();
+                    return;
+                }
+
+                RememberCard(id, fetched.Card, fetched.Pixels, fetched.Width, fetched.Height);
+                if (openCardId != id)
+                {
+                    foreach (var alt in loadedAlts)
+                        alt.Texture?.Dispose();
+                    return;
+                }
+
+                ClearAlts();
+                alts.AddRange(loadedAlts);
+                lock (gate)
+                {
+                    openCard = fetched.Card;
+                    portraitPixels = fetched.Pixels;
+                    portraitWidth = fetched.Width;
+                    portraitHeight = fetched.Height;
+                }
+
+                portrait?.Dispose();
+                portrait = null;
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => HandleFailure(ex));
+        }
+    }
+
+    private bool TryCachedCard(string id, out JsonElement card, out byte[]? pixels, out int width, out int height)
+    {
+        lock (gate)
+        {
+            if (gallery.TryGetValue(id, out var face))
+            {
+                card = face.Card;
+                pixels = face.Pixels;
+                width = face.Width;
+                height = face.Height;
+                return true;
+            }
+        }
+
+        card = default;
+        pixels = null;
+        width = 0;
+        height = 0;
+        return false;
+    }
+
+    private void ClearGallery()
+    {
+        lock (gate)
+        {
+            foreach (var face in gallery.Values)
+                face.Texture?.Dispose();
+            gallery.Clear();
+            cardFetches.Clear();
+        }
+    }
+
+    private void PruneGallery()
+    {
+        lock (gate)
+        {
+            var keep = new HashSet<string>();
+            foreach (var card in cards)
+            {
+                if (!string.IsNullOrWhiteSpace(card.Id))
+                    keep.Add(card.Id);
+            }
+
+            var drop = new List<string>();
+            foreach (var id in gallery.Keys)
+            {
+                if (!keep.Contains(id))
+                    drop.Add(id);
+            }
+
+            foreach (var id in drop)
+            {
+                gallery[id].Texture?.Dispose();
+                gallery.Remove(id);
+            }
+        }
     }
 
     private void LoadSeal()
@@ -829,7 +1177,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private async Task RefreshAsync()
     {
-        if (token == null)
+        if (token == null || busy)
             return;
 
         if (Waiting())
@@ -855,7 +1203,32 @@ public sealed class Plugin : IDalamudPlugin
                     cards.AddRange(Sanitize(list.Cards));
                 }
 
+                var tag = list.CacheTag ?? "";
+                var changed = listRevision != list.Revision || listCacheTag != tag;
+                listRevision = list.Revision;
+                listCacheTag = tag;
+                cacheVerified = true;
+                lastRevisionCheck = DateTimeOffset.UtcNow;
+                if (changed)
+                {
+                    ClearGallery();
+                    if (cardOpen)
+                    {
+                        lock (gate)
+                        {
+                            openCard = null;
+                            portraitPixels = null;
+                        }
+                    }
+                }
+                else
+                {
+                    PruneGallery();
+                }
+
                 status = cards.Count == 0 ? "Paired. No cards are available." : "Paired. " + cards.Count + " cards.";
+                if (changed && cardOpen && openCardId != null)
+                    _ = OpenCardAsync(openCardId);
             });
         }
         catch (OperationCanceledException)
@@ -863,7 +1236,12 @@ public sealed class Plugin : IDalamudPlugin
         }
         catch (Exception ex)
         {
-            await OnFramework(() => HandleFailure(ex));
+            await OnFramework(() =>
+            {
+                if (!(ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests))
+                    cacheVerified = false;
+                HandleFailure(ex);
+            });
         }
         finally
         {
@@ -871,9 +1249,73 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
+    private void TickSync()
+    {
+        var displaying = windowOpen || collectionOpen || cardOpen;
+        if (token == null || !displaying || syncing || busy || Waiting())
+        {
+            wasDisplaying = displaying && token != null;
+            return;
+        }
+
+        var due = !wasDisplaying || DateTimeOffset.UtcNow - lastRevisionCheck >= TimeSpan.FromSeconds(60);
+        wasDisplaying = true;
+        if (!due)
+            return;
+        if (listRevision < 0)
+            _ = RefreshAsync();
+        else
+            _ = SyncAsync();
+    }
+
+    private async Task SyncAsync()
+    {
+        if (syncing || token == null || Waiting())
+            return;
+
+        syncing = true;
+        var current = token;
+        lastRevisionCheck = DateTimeOffset.UtcNow;
+        try
+        {
+            var state = await api.RevisionAsync(current, lifetime.Token);
+            var tag = state.CacheTag ?? "";
+            var changed = false;
+            await OnFramework(() =>
+            {
+                if (token != current)
+                    return;
+                changed = listRevision != state.Revision || listCacheTag != tag;
+                if (!changed)
+                    cacheVerified = true;
+            });
+
+            if (changed && token == current)
+                await RefreshAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() =>
+            {
+                if (token != current)
+                    return;
+                if (!(ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests))
+                    cacheVerified = false;
+                HandleFailure(ex);
+            });
+        }
+        finally
+        {
+            syncing = false;
+        }
+    }
+
     private async Task OpenDeckAsync(string id)
     {
-        if (token == null || !DeckUnlocked(id))
+        if (token == null)
             return;
 
         if (Waiting())
@@ -890,17 +1332,19 @@ public sealed class Plugin : IDalamudPlugin
         var current = token;
         try
         {
-            var profile = await api.GetCardAsync(current, id, lifetime.Token);
-            if (profile.Card.ValueKind != JsonValueKind.Object)
-                throw new JsonException();
-
-            byte[]? pixels = null;
+            JsonElement card;
+            byte[]? pixels;
             var width = 0;
             var height = 0;
-            if (profile.Card.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
-                Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
+            if (!TryCachedCard(id, out card, out pixels, out width, out height))
+            {
+                var fetched = await FetchCardAsync(current, id);
+                card = fetched.Card;
+                pixels = fetched.Pixels;
+                width = fetched.Width;
+                height = fetched.Height;
+            }
 
-            var card = profile.Card.Clone();
             var built = Deck.Build(card);
             var loadedAlts = ReadAlts(card);
             await OnFramework(() =>
@@ -925,6 +1369,7 @@ public sealed class Plugin : IDalamudPlugin
                 }
 
                 MarkSeen(id);
+                RememberCard(id, card, pixels, width, height);
                 lock (gate)
                 {
                     openCardId = id;
@@ -955,7 +1400,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenFacet(string facetId)
     {
-        if (deckId == null || openCard == null || !DeckUnlocked(deckId))
+        if (deckId == null || openCard == null)
             return;
 
         var facet = deckCards.Find(card => card.Id == facetId);
@@ -963,6 +1408,7 @@ public sealed class Plugin : IDalamudPlugin
             return;
 
         openFacetId = facet.Id;
+        facetBack = false;
         openCardId = deckId;
         cardBack = false;
         flipping = false;
@@ -974,6 +1420,7 @@ public sealed class Plugin : IDalamudPlugin
         CardFace.ResetBack();
         var view = ImGui.GetMainViewport();
         restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
+        _ = RefreshCachedCardAsync(deckId);
     }
 
     private void DrawFacetCard(JsonElement card)
@@ -993,22 +1440,23 @@ public sealed class Plugin : IDalamudPlugin
         UpdateTilt(ImGui.GetIO().DeltaTime, CardFace.Width, visual, false);
         CardFace.DrawShadow(ImGui.GetBackgroundDrawList(), visual, tilt, hoverLift);
         ImGui.SetCursorScreenPos(visual);
-        CardFace.DrawFacet(
-            ImGui.GetWindowDrawList(),
-            visual,
-            card,
-            deckOwner,
-            facet.Title,
-            facet.Body,
-            facet.Filled,
-            portrait,
-            portraitWidth,
-            portraitHeight,
-            fonts,
-            tilt,
-            facet.Id == "likeness");
+        if (facetBack)
+            DeckCard.DrawBack(ImGui.GetWindowDrawList(), visual, 1f, seal, fonts);
+        else
+            DeckCard.DrawFront(
+                ImGui.GetWindowDrawList(),
+                visual,
+                1f,
+                DeckCard.FromDeck(facet, deckOwner),
+                portrait,
+                portraitWidth,
+                portraitHeight,
+                fonts);
         ImGui.Dummy(new Vector2(CardFace.Width, CardFace.Height));
-        CardFace.DrawEffects(ImGui.GetWindowDrawList(), visual, CardFace.Width, CardFace.Height, tilt, (float)ImGui.GetTime(), cardHover, burst);
+        ImGui.SetCursorScreenPos(visual + new Vector2(18f, CardFace.Height + 8f));
+        if (ImGui.InvisibleButton("##facet-turn", new Vector2(72f, 24f)))
+            facetBack = !facetBack;
+        ImGui.GetWindowDrawList().AddText(visual + new Vector2(22f, CardFace.Height + 10f), ImGui.GetColorU32(new Vector4(0.95f, 0.78f, 0.53f, 1f)), facetBack ? "Front" : "Turn");
 
         if (CardFace.DrawClose(visual, tilt))
         {
@@ -1039,6 +1487,7 @@ public sealed class Plugin : IDalamudPlugin
             if (next.General)
                 continue;
             openFacetId = next.Id;
+            facetBack = false;
             CardFace.ResetBack();
             return;
         }
@@ -1072,17 +1521,15 @@ public sealed class Plugin : IDalamudPlugin
         var current = token;
         try
         {
-            var profile = await api.GetCardAsync(current, id, lifetime.Token);
-            if (profile.Card.ValueKind != JsonValueKind.Object)
-                throw new JsonException();
+            var reused = false;
+            lock (gate)
+                reused = gallery.ContainsKey(id) && !cardFetches.ContainsKey(id);
 
-            byte[]? pixels = null;
-            var width = 0;
-            var height = 0;
-            if (profile.Card.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
-                Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
-
-            var card = profile.Card.Clone();
+            var fetched = await FetchCardAsync(current, id);
+            var card = fetched.Card;
+            var pixels = fetched.Pixels;
+            var width = fetched.Width;
+            var height = fetched.Height;
             var loadedAlts = ReadAlts(card);
             await OnFramework(() =>
             {
@@ -1093,6 +1540,8 @@ public sealed class Plugin : IDalamudPlugin
                     return;
                 }
 
+                if (!reused)
+                    RememberCard(id, card, pixels, width, height);
                 ClearAlts();
                 alts.AddRange(loadedAlts);
                 viewingAlt = -1;
@@ -1436,6 +1885,12 @@ public sealed class Plugin : IDalamudPlugin
         portrait?.Dispose();
         portrait = null;
         ClearAlts();
+        ClearGallery();
+        listRevision = -1;
+        listCacheTag = "";
+        cacheVerified = false;
+        lastRevisionCheck = default;
+        wasDisplaying = false;
         deckCards.Clear();
         deckId = null;
         deckOwner = "";
@@ -1541,18 +1996,6 @@ public sealed class Plugin : IDalamudPlugin
         return TryTarget(out var name, out var world) ? name + " @ " + world : "";
     }
 
-    private static bool TryLocal(out string name, out string world)
-    {
-        name = "";
-        world = "";
-        if (Objects.LocalPlayer is not IPlayerCharacter player)
-            return false;
-
-        name = player.Name.ToString();
-        world = player.HomeWorld.ValueNullable?.Name.ToString() ?? "";
-        return name.Length > 0 && world.Length > 0;
-    }
-
     private static bool TryTarget(out string name, out string world)
     {
         name = "";
@@ -1626,6 +2069,16 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private sealed record DexState(string[] Favorites, string[] Seen, string[]? Collected = null);
+
+    internal sealed class GalleryFace
+    {
+        public string Id { get; init; } = "";
+        public JsonElement Card { get; init; }
+        public byte[]? Pixels { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public IDalamudTextureWrap? Texture { get; set; }
+    }
 
     private sealed class AltFace
     {

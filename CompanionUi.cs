@@ -371,7 +371,8 @@ internal static class CompanionUi
         if (GoldButton(favoritesOnly ? "Favorites" : "All cards", new Vector2(100f, 30f), favoritesOnly))
             favoritesOnly = !favoritesOnly;
         ImGui.SameLine();
-        DisabledButton("Collection  W.I.P.", new Vector2(148f, 30f));
+        if (GoldButton("Collection", new Vector2(110f, 30f), primary: true))
+            onCollection();
 
         ImGui.Dummy(new Vector2(0f, 8f));
         Caption("DEX");
@@ -637,17 +638,6 @@ internal static class CompanionUi
         ImGui.EndGroup();
         ImGui.SetCursorScreenPos(pos + new Vector2(0f, height + 4f));
         ImGui.Dummy(new Vector2(width, 0f));
-    }
-
-    private static void DisabledButton(string label, Vector2 size)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        var pos = ImGui.GetCursorScreenPos();
-        ImGui.InvisibleButton("##disabled-" + label, size);
-        draw.AddRectFilled(pos, pos + size, Color(Rgb(0x2A, 0x24, 0x30)), 8f);
-        draw.AddRect(pos, pos + size, Color(Rgb(0x5A, 0x4C, 0x58)), 8f, ImDrawFlags.None, 1.2f);
-        var textSize = ImGui.CalcTextSize(label);
-        draw.AddText(pos + (size - textSize) * 0.5f, Color(Mute), label);
     }
 
     private static bool GoldButton(string label, Vector2 size, bool primary)

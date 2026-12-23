@@ -7,7 +7,17 @@ namespace PetoDex;
 
 internal static class Deck
 {
-    public sealed record Card(string Id, string Title, string Body, bool Filled, bool General);
+    public sealed record Card(
+        string Id,
+        string Title,
+        string Body,
+        bool Filled,
+        bool General,
+        DeckCard.Rarity Rarity = DeckCard.Rarity.Common,
+        int Level = 1,
+        int Attack = 0,
+        int Defense = 0,
+        string TypeLine = "");
 
     public static List<Card> Build(JsonElement profile)
     {
@@ -40,7 +50,17 @@ internal static class Deck
                 id = "deck-" + cards.Count;
 
             var general = cards.Count == 0 || string.Equals(id, "general", StringComparison.OrdinalIgnoreCase);
-            cards.Add(new Card(id, title, body, body.Length > 0, general && cards.Count == 0));
+            cards.Add(new Card(
+                id,
+                title,
+                body,
+                body.Length > 0,
+                general && cards.Count == 0,
+                ReadRarity(Text(item, "rarity")),
+                ReadNumber(item, "level", 4),
+                ReadNumber(item, "attack", 1000),
+                ReadNumber(item, "defense", 1000),
+                Clip(Text(item, "type"), 40)));
         }
 
         return cards;
@@ -55,39 +75,60 @@ internal static class Deck
                 name,
                 Text(profile, "kind"),
                 Text(profile, "title"),
-                Text(profile, "rarity")), true),
-            Slot("likeness", "Likeness", PortraitNote(profile), false),
+                Text(profile, "rarity")), true, DeckCard.Rarity.Common, 1, 0, 0, ""),
+            Slot("likeness", "Likeness", PortraitNote(profile), false, DeckCard.Rarity.Rare, 4, 1400, 1200, "Likeness"),
             Slot("calling", "Calling", Join(
                 Text(profile, "nickname"),
                 Text(profile, "title"),
                 Text(profile, "epithet"),
                 Text(profile, "kanji"),
-                Text(profile, "meaning")), false),
+                Text(profile, "meaning")), false, DeckCard.Rarity.Common, 3, 1100, 900, "Calling"),
             Slot("nature", "Nature", Join(
                 Label("Race", Text(profile, "race")),
                 Label("Age", Text(profile, "age")),
                 Label("Temperament", Text(profile, "temper")),
-                Label("Personality", Text(profile, "traits"))), false),
+                Label("Personality", Text(profile, "traits"))), false, DeckCard.Rarity.Common, 3, 1000, 1300, "Nature"),
             Slot("ground", "Ground", Join(
                 Label("Habitat", Text(profile, "habitat")),
                 Label("Met", Text(profile, "met")),
-                Label("Activity", Text(profile, "activity"))), false),
+                Label("Activity", Text(profile, "activity"))), false, DeckCard.Rarity.Common, 2, 800, 1500, "Ground"),
             Slot("bonds", "Bonds", Join(
                 Label("Likes", Text(profile, "likes")),
-                Label("Dislikes", Text(profile, "dislikes"))), false),
+                Label("Dislikes", Text(profile, "dislikes"))), false, DeckCard.Rarity.Rare, 5, 1600, 1400, "Bonds"),
             Slot("power", "Power", Join(
                 Label("Abilities", Text(profile, "powers")),
-                Label("Weaknesses", Text(profile, "weakness"))), false),
+                Label("Weaknesses", Text(profile, "weakness"))), false, DeckCard.Rarity.Ultra, 7, 2400, 1800, "Power"),
             Slot("story", "Story", Join(
                 Text(profile, "note"),
-                Text(profile, "story")), false),
+                Text(profile, "story")), false, DeckCard.Rarity.Rare, 6, 1800, 1600, "Story"),
         ];
     }
 
-    private static Card Slot(string id, string title, string body, bool general)
+    private static Card Slot(string id, string title, string body, bool general, DeckCard.Rarity rarity, int level, int attack, int defense, string typeLine)
     {
         body = Clip(body, 800);
-        return new Card(id, title, body, body.Length > 0, general);
+        return new Card(id, title, body, body.Length > 0, general, rarity, level, attack, defense, typeLine);
+    }
+
+    private static DeckCard.Rarity ReadRarity(string value)
+    {
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "rare" => DeckCard.Rarity.Rare,
+            "ultra" or "mythic" => DeckCard.Rarity.Ultra,
+            _ => DeckCard.Rarity.Common,
+        };
+    }
+
+    private static int ReadNumber(JsonElement item, string field, int fallback)
+    {
+        if (!item.TryGetProperty(field, out var value))
+            return fallback;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number))
+            return Math.Clamp(number, 0, 9999);
+        if (value.ValueKind == JsonValueKind.String && int.TryParse(value.GetString(), out number))
+            return Math.Clamp(number, 0, 9999);
+        return fallback;
     }
 
     private static string PortraitNote(JsonElement profile)

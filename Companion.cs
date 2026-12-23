@@ -35,8 +35,9 @@ public sealed class Companion : IDisposable
         public override string ToString() => "PetoDex grant (redacted)";
     }
     public sealed record Summary(string Id, string DisplayName);
-    public sealed record Directory(long Revision, List<Summary>? Cards);
-    public sealed record Profile(long Revision, JsonElement Card);
+    public sealed record Directory(long Revision, List<Summary>? Cards, string? CacheTag);
+    public sealed record Profile(long Revision, JsonElement Card, string? CacheTag);
+    public sealed record RevisionState(int ApiVersion, long Revision, string? CacheTag);
 
     public async Task<Grant> PairAsync(string code, CancellationToken ct = default)
     {
@@ -90,6 +91,8 @@ public sealed class Companion : IDisposable
     }
     public Task<Directory> ListAsync(string token, CancellationToken ct = default)
         => GetAsync<Directory>("cards", token, ct);
+    public Task<RevisionState> RevisionAsync(string token, CancellationToken ct = default)
+        => GetAsync<RevisionState>("revision", token, ct);
     public Task<Profile> GetCardAsync(string token, string id, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(id) || id is "." or ".." || id.Contains('/') || id.Contains('\\'))
