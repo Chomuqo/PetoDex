@@ -211,7 +211,7 @@ internal static class CompanionUi
 
         using (fonts.Name.Push())
             draw.AddText(ImGui.GetFont(), 28f, origin + new Vector2(88f, 26f), Color(Gold), "PETODEX");
-        DrawTracked(draw, fonts.Ui, 13f, "COMPANION  ·  DEV", origin + new Vector2(90f, 58f), GoldDeep, 3.2f);
+        DrawTracked(draw, fonts.Ui, 13f, "COMPANION", origin + new Vector2(90f, 58f), GoldDeep, 3.2f);
 
         DrawLamp(draw, origin + new Vector2(size.X - 78f, 34f), paired, paired ? Gold : Rgb(0x6A, 0x4A, 0x58), "LINK", fonts);
         var scan = busy ? 0.45f + 0.55f * (0.5f + 0.5f * MathF.Sin(time * 8f)) : paired ? 0.85f : 0.28f;
