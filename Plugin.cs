@@ -41,6 +41,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly CancellationTokenSource lifetime = new();
     private readonly CardFonts fonts;
     private readonly string mapPath;
+    private readonly string dexPath;
+    private readonly HashSet<string> favorites = [];
+    private readonly HashSet<string> seen = [];
     private readonly List<Companion.Summary> cards = [];
     private readonly List<MapEntry> maps = [];
     private readonly object gate = new();
@@ -49,6 +52,9 @@ public sealed class Plugin : IDalamudPlugin
     private bool cardOpen;
     private bool cardBack;
     private bool connectionsOpen;
+    private bool altsOpen;
+    private int viewingAlt = -1;
+    private readonly List<AltFace> alts = [];
     private bool flipping;
     private bool flipSwapped;
     private bool flipTarget;
@@ -92,7 +98,9 @@ public sealed class Plugin : IDalamudPlugin
         fonts = new CardFonts(Interface.UiBuilder.FontAtlas);
         LoadSeal();
         mapPath = Path.Combine(Interface.ConfigDirectory.FullName, "maps.json");
+        dexPath = Path.Combine(Interface.ConfigDirectory.FullName, "dex.json");
         LoadMaps();
+        LoadDex();
         token = TokenStore.Load();
         if (!api.AcceptsToken(token))
         {
@@ -127,6 +135,7 @@ public sealed class Plugin : IDalamudPlugin
         Interface.UiBuilder.OpenConfigUi -= OpenConfigUi;
         Commands.RemoveHandler(CommandName);
         portrait?.Dispose();
+        ClearAlts();
         seal?.Dispose();
         fonts.Dispose();
         api.Dispose();
@@ -229,7 +238,10 @@ public sealed class Plugin : IDalamudPlugin
             },
             BindSelected,
             ClearTarget,
-            Unbind);
+            Unbind,
+            favorites,
+            seen,
+            ToggleFavorite);
     }
 
     private void DrawCard()
@@ -304,6 +316,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             cardOpen = false;
             connectionsOpen = false;
+            altsOpen = false;
             ImGui.End();
             return;
         }
@@ -330,8 +343,9 @@ public sealed class Plugin : IDalamudPlugin
             CardFace.DrawShadow(ImGui.GetBackgroundDrawList(), visual, tilt, hoverLift);
 
         ImGui.SetCursorScreenPos(visual);
+        var alt = viewingAlt >= 0 && viewingAlt < alts.Count ? alts[viewingAlt] : null;
         if (cardBack)
-            CardFace.DrawBack(card.Value, fonts, tilt, pinch, !connectionsOpen);
+            CardFace.DrawBack(card.Value, fonts, tilt, pinch, !connectionsOpen && !altsOpen);
         else
         {
             CardFace.DrawFront(
@@ -341,15 +355,17 @@ public sealed class Plugin : IDalamudPlugin
                 1f,
                 tilt,
                 card.Value,
-                portrait,
-                portraitWidth,
-                portraitHeight,
+                alt?.Texture ?? portrait,
+                alt?.Texture == null ? portraitWidth : alt.Width,
+                alt?.Texture == null ? portraitHeight : alt.Height,
                 seal,
-                fonts);
+                fonts,
+                alt?.Name,
+                BoundFooter());
             ImGui.Dummy(new Vector2(faceWidth, CardFace.Height));
         }
 
-        CardFace.DrawEffects(
+            CardFace.DrawEffects(
             ImGui.GetWindowDrawList(),
             visual,
             faceWidth,
@@ -361,7 +377,8 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!flipping)
         {
-            if (CardFace.DrawTurn(visual, faceWidth, cardBack))
+            var faceTilt = tilt;
+            if (CardFace.DrawTurn(visual, faceWidth, cardBack, faceTilt))
             {
                 flipping = true;
                 flipTime = 0f;
@@ -370,21 +387,42 @@ public sealed class Plugin : IDalamudPlugin
                 flipAnchor = cardPos;
                 burst = 1f;
                 connectionsOpen = false;
+                altsOpen = false;
             }
 
-            if (CardFace.DrawClose(visual))
+            if (CardFace.DrawClose(visual, faceTilt))
             {
                 cardOpen = false;
                 connectionsOpen = false;
+                altsOpen = false;
+            }
+
+            DrawCardSteps(visual, faceTilt);
+            if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.LeftArrow))
+                StepCard(-1);
+            if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.RightArrow))
+                StepCard(1);
+
+            if (alts.Count > 0 && CardFace.DrawAlts(visual, alts.Count, altsOpen || viewingAlt >= 0, faceTilt))
+            {
+                altsOpen = !altsOpen;
+                connectionsOpen = false;
+                if (altsOpen)
+                    cardBack = true;
             }
 
             if (cardBack)
             {
                 if (connectionsOpen)
-                    DrawCardLinks(visual);
+                    DrawCardLinks(visual, faceTilt);
+                if (altsOpen)
+                    DrawCardAlts(visual, faceTilt);
 
-                if (CardFace.DrawLinks(visual, connectionsOpen))
+                if (CardFace.DrawLinks(visual, connectionsOpen, faceTilt))
+                {
                     connectionsOpen = !connectionsOpen;
+                    altsOpen = false;
+                }
             }
         }
 
@@ -420,8 +458,8 @@ public sealed class Plugin : IDalamudPlugin
             target = Vector2.Zero;
         else if (cardHover)
             target = new Vector2(
-                Math.Clamp(local.X / Math.Max(width, 1f) * 2f - 1f, -1f, 1f),
-                Math.Clamp(local.Y / CardFace.Height * 2f - 1f, -1f, 1f));
+                Math.Clamp((local.X / Math.Max(width, 1f) * 2f - 1f) * 0.38f, -0.38f, 0.38f),
+                Math.Clamp((local.Y / CardFace.Height * 2f - 1f) * 0.28f, -0.28f, 0.28f));
         else
         {
             var time = (float)ImGui.GetTime();
@@ -429,7 +467,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         target += flippingNow ? Vector2.Zero : dragLean;
-        target = new Vector2(Math.Clamp(target.X, -1.15f, 1.15f), Math.Clamp(target.Y, -1.15f, 1.15f));
+        target = new Vector2(Math.Clamp(target.X, -0.55f, 0.55f), Math.Clamp(target.Y, -0.42f, 0.42f));
         var blend = 1f - MathF.Exp(-delta * (cardHover ? 10f : 4.5f));
         tilt = Vector2.Lerp(tilt, target, blend);
 
@@ -558,6 +596,9 @@ public sealed class Plugin : IDalamudPlugin
         cardBack = false;
         flipping = false;
         connectionsOpen = false;
+        altsOpen = false;
+        viewingAlt = -1;
+        CardFace.ResetBack();
         burst = 1f;
         tilt = Vector2.Zero;
         dragLean = Vector2.Zero;
@@ -636,6 +677,15 @@ public sealed class Plugin : IDalamudPlugin
         {
             var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(width, height);
             portrait = Textures.CreateFromRaw(spec, pixels, "PetoDex portrait");
+        }
+
+        foreach (var alt in alts)
+        {
+            if (alt.Pixels != null && alt.Texture == null && alt.Width > 0 && alt.Height > 0)
+            {
+                var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(alt.Width, alt.Height);
+                alt.Texture = Textures.CreateFromRaw(spec, alt.Pixels, "PetoDex alt");
+            }
         }
 
         if (sealPixels != null && seal == null)
@@ -777,6 +827,7 @@ public sealed class Plugin : IDalamudPlugin
 
         portrait?.Dispose();
         portrait = null;
+        ClearAlts();
 
         var current = token;
         try
@@ -792,11 +843,20 @@ public sealed class Plugin : IDalamudPlugin
                 Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
 
             var card = profile.Card.Clone();
+            var loadedAlts = ReadAlts(card);
             await OnFramework(() =>
             {
                 if (token != current || openCardId != id)
+                {
+                    foreach (var alt in loadedAlts)
+                        alt.Texture?.Dispose();
                     return;
+                }
 
+                ClearAlts();
+                alts.AddRange(loadedAlts);
+                viewingAlt = -1;
+                MarkSeen(id);
                 lock (gate)
                 {
                     openCard = card;
@@ -840,10 +900,10 @@ public sealed class Plugin : IDalamudPlugin
         Chat.Print("PetoDex: bound " + name + " to " + NameOf(selectedId) + ".");
     }
 
-    private void DrawCardLinks(Vector2 visual)
+    private void DrawCardLinks(Vector2 visual, Vector2 tilt)
     {
         var rows = maps.Where(entry => entry.CardId == openCardId).ToArray();
-        ImGui.SetCursorScreenPos(visual + new Vector2(22f, 84f));
+        ImGui.SetCursorScreenPos(CardFace.OnCard(visual, CardFace.Width, tilt, 22f, 84f));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.23f, 0.18f, 0.27f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
@@ -890,6 +950,213 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PopStyleColor(4);
     }
 
+    private void DrawCardSteps(Vector2 visual, Vector2 tilt)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var left = CardFace.OnCard(visual, CardFace.Width, tilt, 8f, CardFace.Height * 0.42f);
+        var right = CardFace.OnCard(visual, CardFace.Width, tilt, CardFace.Width - 28f, CardFace.Height * 0.42f);
+        draw.AddText(left, 0xFFF2C888, "‹");
+        draw.AddText(right, 0xFFF2C888, "›");
+        ImGui.SetCursorScreenPos(left - new Vector2(4f, 6f));
+        if (ImGui.InvisibleButton("##prev-card", new Vector2(22f, 28f)))
+            StepCard(-1);
+        ImGui.SetCursorScreenPos(right - new Vector2(4f, 6f));
+        if (ImGui.InvisibleButton("##next-card", new Vector2(22f, 28f)))
+            StepCard(1);
+    }
+
+    private void StepCard(int direction)
+    {
+        Companion.Summary[] list;
+        lock (gate)
+            list = cards.ToArray();
+        if (list.Length == 0 || openCardId == null)
+            return;
+
+        var index = Array.FindIndex(list, card => card.Id == openCardId);
+        if (index < 0)
+            index = 0;
+        var next = list[(index + direction + list.Length) % list.Length];
+        if (next.Id == null || next.Id == openCardId)
+            return;
+
+        selectedId = next.Id;
+        OpenFromScreen(next.Id);
+    }
+
+    private string? BoundFooter()
+    {
+        if (openCardId == null)
+            return null;
+
+        var names = maps.Where(entry => entry.CardId == openCardId).Select(entry => entry.Name).Take(3).ToArray();
+        if (names.Length == 0)
+            return null;
+        var extra = maps.Count(entry => entry.CardId == openCardId) - names.Length;
+        var text = "Bound  " + string.Join(", ", names);
+        return extra > 0 ? text + " +" + extra : text;
+    }
+
+    private void ToggleFavorite(string id)
+    {
+        if (!favorites.Add(id))
+            favorites.Remove(id);
+        SaveDex();
+    }
+
+    private void MarkSeen(string id)
+    {
+        if (!seen.Add(id))
+            return;
+        SaveDex();
+    }
+
+    private void LoadDex()
+    {
+        try
+        {
+            if (!File.Exists(dexPath))
+                return;
+
+            var saved = JsonSerializer.Deserialize<DexState>(File.ReadAllText(dexPath));
+            if (saved == null)
+                return;
+
+            favorites.Clear();
+            seen.Clear();
+            foreach (var id in saved.Favorites ?? [])
+                if (!string.IsNullOrWhiteSpace(id))
+                    favorites.Add(id);
+            foreach (var id in saved.Seen ?? [])
+                if (!string.IsNullOrWhiteSpace(id))
+                    seen.Add(id);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not read PetoDex collection.");
+        }
+    }
+
+    private void SaveDex()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(dexPath)!);
+            File.WriteAllText(dexPath, JsonSerializer.Serialize(new DexState(favorites.ToArray(), seen.ToArray())));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not save PetoDex collection.");
+        }
+    }
+
+    private void DrawCardAlts(Vector2 visual, Vector2 tilt)
+    {
+        ImGui.SetCursorScreenPos(CardFace.OnCard(visual, CardFace.Width, tilt, 22f, 84f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.23f, 0.18f, 0.27f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.41f, 0.31f, 0.23f, 1f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
+        using (fonts.Ui.Push())
+        {
+            ImGui.BeginChild("##card-alts", new Vector2(CardFace.Width - 44f, CardFace.Height - 168f), false, ImGuiWindowFlags.NoBackground);
+            try
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
+                ImGui.TextUnformatted("Alternate characters");
+                ImGui.PopStyleColor();
+                ImGui.Spacing();
+
+                if (ImGui.SmallButton(viewingAlt < 0 ? "Main character" : "Show main character"))
+                {
+                    viewingAlt = -1;
+                    altsOpen = false;
+                    cardBack = false;
+                }
+
+                ImGui.Spacing();
+                for (var i = 0; i < alts.Count; i++)
+                {
+                    var alt = alts[i];
+                    if (alt.Texture != null)
+                    {
+                        ImGui.Image(alt.Texture.Handle, new Vector2(42f, 42f));
+                        ImGui.SameLine();
+                    }
+
+                    ImGui.BeginGroup();
+                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.96f, 0.94f, 0.90f, 1f));
+                    ImGui.TextUnformatted(alt.Name);
+                    ImGui.PopStyleColor();
+                    if (ImGui.SmallButton((viewingAlt == i ? "Showing" : "Show") + "##alt-" + i))
+                    {
+                        viewingAlt = i;
+                        altsOpen = false;
+                        cardBack = false;
+                    }
+
+                    ImGui.EndGroup();
+                    ImGui.Spacing();
+                }
+            }
+            finally
+            {
+                ImGui.EndChild();
+            }
+        }
+
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor(4);
+    }
+
+    private static List<AltFace> ReadAlts(JsonElement card)
+    {
+        var loaded = new List<AltFace>();
+        if (!card.TryGetProperty("alts", out var list) || list.ValueKind != JsonValueKind.Array)
+            return loaded;
+
+        foreach (var item in list.EnumerateArray())
+        {
+            if (loaded.Count >= 8)
+                break;
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            var name = item.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String
+                ? nameValue.GetString()?.Trim() ?? ""
+                : "";
+            if (name.Length == 0)
+                continue;
+            if (name.Length > 80)
+                name = name[..80];
+
+            byte[]? pixels = null;
+            var width = 0;
+            var height = 0;
+            if (item.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
+                Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
+
+            loaded.Add(new AltFace
+            {
+                Name = name,
+                Pixels = pixels,
+                Width = width,
+                Height = height,
+            });
+        }
+
+        return loaded;
+    }
+
+    private void ClearAlts()
+    {
+        foreach (var alt in alts)
+            alt.Texture?.Dispose();
+        alts.Clear();
+        viewingAlt = -1;
+    }
+
     private void Unbind(string name, string world)
     {
         maps.RemoveAll(entry => entry.Key == Key(name, world));
@@ -925,8 +1192,11 @@ public sealed class Plugin : IDalamudPlugin
 
         portrait?.Dispose();
         portrait = null;
+        ClearAlts();
         cardOpen = false;
         opening = false;
+        altsOpen = false;
+        viewingAlt = -1;
         status = "Not paired.";
     }
 
@@ -1088,6 +1358,17 @@ public sealed class Plugin : IDalamudPlugin
         {
             Log.Warning(ex, "Could not save PetoDex mappings.");
         }
+    }
+
+    private sealed record DexState(string[] Favorites, string[] Seen);
+
+    private sealed class AltFace
+    {
+        public string Name { get; init; } = "";
+        public byte[]? Pixels { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public IDalamudTextureWrap? Texture { get; set; }
     }
 
     private sealed record MapEntry(string Name, string World, string CardId)

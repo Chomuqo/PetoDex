@@ -28,6 +28,8 @@ internal static class CompanionUi
 
     private static int tab;
     private static string? bindCardId;
+    private static string cardFilter = "";
+    private static bool favoritesOnly;
 
     public static void OpenOptions() => tab = 2;
 
@@ -51,7 +53,10 @@ internal static class CompanionUi
         Action<string> onOpen,
         Action onBind,
         Action onClear,
-        Action<string, string> onUnbind)
+        Action<string, string> onUnbind,
+        IReadOnlyCollection<string> favorites,
+        IReadOnlyCollection<string> seen,
+        Action<string> onFavorite)
     {
         ImGui.SetNextWindowSize(new Vector2(460f, 700f), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new Vector2(430f, 580f), new Vector2(640f, 920f));
@@ -91,7 +96,7 @@ internal static class CompanionUi
                             if (!paired)
                                 DrawPairing(ref code, busy, onPair);
                             else
-                                DrawHome(cards, selectedId, bindings, target, selectedName, busy, onRefresh, onDisconnect, onSelect, onOpen, onBind, onClear, onUnbind);
+                                DrawHome(cards, selectedId, bindings, target, selectedName, busy, onRefresh, onDisconnect, onSelect, onOpen, onBind, onClear, onUnbind, favorites, seen, onFavorite);
                         }
                         finally
                         {
@@ -206,7 +211,7 @@ internal static class CompanionUi
 
         using (fonts.Name.Push())
             draw.AddText(ImGui.GetFont(), 28f, origin + new Vector2(88f, 26f), Color(Gold), "PETODEX");
-        DrawTracked(draw, fonts.Ui, 13f, "COMPANION", origin + new Vector2(90f, 58f), GoldDeep, 3.2f);
+        DrawTracked(draw, fonts.Ui, 13f, "COMPANION  ·  DEV", origin + new Vector2(90f, 58f), GoldDeep, 3.2f);
 
         DrawLamp(draw, origin + new Vector2(size.X - 78f, 34f), paired, paired ? Gold : Rgb(0x6A, 0x4A, 0x58), "LINK", fonts);
         var scan = busy ? 0.45f + 0.55f * (0.5f + 0.5f * MathF.Sin(time * 8f)) : paired ? 0.85f : 0.28f;
@@ -312,7 +317,10 @@ internal static class CompanionUi
         Action<string> onOpen,
         Action onBind,
         Action onClear,
-        Action<string, string> onUnbind)
+        Action<string, string> onUnbind,
+        IReadOnlyCollection<string> favorites,
+        IReadOnlyCollection<string> seen,
+        Action<string> onFavorite)
     {
         DrawTabs();
         ImGui.Dummy(new Vector2(0f, 8f));
@@ -321,7 +329,7 @@ internal static class CompanionUi
         else if (tab == 2)
             DrawOptions(busy, onRefresh, onDisconnect);
         else
-            DrawCards(cards, selectedId, target, selectedName, busy, onRefresh, onSelect, onOpen, onBind, onClear);
+            DrawCards(cards, selectedId, target, selectedName, busy, onRefresh, onSelect, onOpen, onBind, onClear, favorites, seen, onFavorite);
     }
 
     private static void DrawTabs()
@@ -347,13 +355,21 @@ internal static class CompanionUi
         Action<string> onSelect,
         Action<string> onOpen,
         Action onBind,
-        Action onClear)
+        Action onClear,
+        IReadOnlyCollection<string> favorites,
+        IReadOnlyCollection<string> seen,
+        Action<string> onFavorite)
     {
         if (GoldButton("Refresh", new Vector2(118f, 30f), primary: false) && !busy)
             onRefresh();
+        ImGui.SameLine();
+        if (GoldButton(favoritesOnly ? "Favorites" : "All cards", new Vector2(118f, 30f), favoritesOnly))
+            favoritesOnly = !favoritesOnly;
 
         ImGui.Dummy(new Vector2(0f, 8f));
-        Caption("ENTRIES");
+        Caption("DEX");
+        ImGui.SetNextItemWidth(-1f);
+        ImGui.InputTextWithHint("##card-filter", "Search cards", ref cardFilter, 64);
         var listHeight = Math.Max(120f, ImGui.GetContentRegionAvail().Y - 148f);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, Rgb(0x12, 0x0E, 0x16));
         ImGui.BeginChild("##entries", new Vector2(-1f, listHeight), true);
@@ -365,8 +381,24 @@ internal static class CompanionUi
                 ImGui.TextDisabled("No entries are available.");
             }
 
+            var shown = 0;
             for (var i = 0; i < cards.Count; i++)
-                DrawEntry(i + 1, cards[i], selectedId == cards[i].Id, onSelect, onOpen);
+            {
+                var id = cards[i].Id ?? "";
+                var name = cards[i].DisplayName ?? "";
+                if (favoritesOnly && !favorites.Contains(id))
+                    continue;
+                if (cardFilter.Length > 0 && name.IndexOf(cardFilter, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                shown++;
+                DrawDexTile(i + 1, cards[i], selectedId == id, favorites.Contains(id), seen.Contains(id), onSelect, onOpen, onFavorite);
+            }
+
+            if (cards.Count > 0 && shown == 0)
+            {
+                ImGui.Dummy(new Vector2(0f, 12f));
+                ImGui.TextDisabled("No cards match that search.");
+            }
         }
         finally
         {
@@ -498,6 +530,49 @@ internal static class CompanionUi
         var textSize = ImGui.CalcTextSize(label);
         draw.AddText(pos + (size - textSize) * 0.5f, Color(selected ? Gold : InkSoft), label);
         return clicked;
+    }
+
+    private static void DrawDexTile(
+        int index,
+        Companion.Summary card,
+        bool selected,
+        bool favorite,
+        bool seen,
+        Action<string> onSelect,
+        Action<string> onOpen,
+        Action<string> onFavorite)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        const float height = 78f;
+        var id = card.Id ?? "";
+        var name = string.IsNullOrWhiteSpace(card.DisplayName) ? "Unknown" : card.DisplayName;
+        if (id.Length == 0)
+            return;
+
+        ImGui.InvisibleButton("##entry-" + id, new Vector2(width - 36f, height));
+        var hovered = ImGui.IsItemHovered();
+        if (ImGui.IsItemClicked())
+            onSelect(id);
+        if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+            onOpen(id);
+
+        var fill = selected ? Rgb(0x4A, 0x34, 0x28, 0xE6) : hovered ? Rgb(0x2A, 0x20, 0x30) : Rgb(0x18, 0x13, 0x1E);
+        draw.AddRectFilled(pos, pos + new Vector2(width, height - 6f), Color(fill), 10f);
+        draw.AddRect(pos, pos + new Vector2(width, height - 6f), Color(selected ? Gold : Border), 10f, ImDrawFlags.None, 1.2f);
+        draw.AddRectFilled(pos + new Vector2(10f, 12f), pos + new Vector2(54f, 60f), Color(Rgb(0x2A, 0x20, 0x30)), 8f);
+        draw.AddText(pos + new Vector2(18f, 26f), Color(GoldDeep), index.ToString("00"));
+        draw.AddText(pos + new Vector2(66f, 16f), Color(selected ? Gold : Ink), name);
+        draw.AddText(pos + new Vector2(66f, 40f), Color(seen ? GoldDeep : Mute), seen ? "Seen" : "Unseen");
+
+        ImGui.SetCursorScreenPos(pos + new Vector2(width - 32f, 22f));
+        if (ImGui.InvisibleButton("##fav-" + id, new Vector2(24f, 24f)))
+            onFavorite(id);
+        draw.AddText(pos + new Vector2(width - 28f, 24f), Color(favorite ? Gold : Mute), favorite ? "★" : "☆");
+
+        ImGui.SetCursorScreenPos(pos + new Vector2(0f, height));
+        ImGui.Dummy(new Vector2(width, 0f));
     }
 
     private static void DrawEntry(int index, Companion.Summary card, bool selected, Action<string> onSelect, Action<string> onOpen)

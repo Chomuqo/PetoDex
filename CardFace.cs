@@ -12,7 +12,7 @@ internal static class CardFace
     public const float Width = 340f;
     public const float Height = 540f;
     public const float LiftRoom = 16f;
-    public const float EdgePad = 14f;
+    public const float EdgePad = 44f;
 
     private static readonly Vector4 Ink = Rgb(0xF4, 0xEF, 0xE6);
     private static readonly Vector4 InkSoft = Rgb(0xD8, 0xD0, 0xC6);
@@ -52,68 +52,107 @@ internal static class CardFace
         int portraitWidth,
         int portraitHeight,
         IDalamudTextureWrap? seal,
-        CardFonts fonts)
+        CardFonts fonts,
+        string? shownName = null,
+        string? footer = null)
     {
         scaleX = Math.Clamp(scaleX, 0.04f, 1.2f);
         scaleY = Math.Clamp(scaleY, 0.04f, 1.2f);
         var width = Width * scaleX;
         var height = Height * scaleY;
-        var max = origin + new Vector2(width, height);
-        DrawChrome(draw, origin, max, card, tilt, Math.Min(scaleX, scaleY));
+        var plane = new Plane(origin, width, height, tilt);
+        DrawChrome(draw, plane, card, Math.Min(scaleX, scaleY));
 
         if (scaleX < 0.38f)
             return;
 
-        var portraitShift = new Vector2(tilt.X * 2.6f, tilt.Y * 1.8f) * scaleY;
-        var diameter = width * (Kind(card) == "mistress" ? 0.80f : 0.85f);
-        var portraitMin = new Vector2(origin.X + (width - diameter) * 0.5f, origin.Y + 22f * scaleY) + portraitShift;
-        var portraitMax = portraitMin + new Vector2(diameter, diameter);
-        var center = (portraitMin + portraitMax) * 0.5f;
-        draw.AddCircleFilled(center, diameter * 0.5f, Color(PortraitBack), 64);
-
+        var diameter = width * (shownName == null && Kind(card) == "mistress" ? 0.80f : 0.85f);
+        var portraitLocal = new Vector2((width - diameter) * 0.5f, 22f * scaleY);
+        DrawWarpedDisc(draw, plane, portraitLocal, diameter, Color(PortraitBack), default, Vector2.Zero, Vector2.Zero, false);
         if (portrait != null && portraitWidth > 0 && portraitHeight > 0)
         {
             CoverUv(portraitWidth, portraitHeight, out var uv0, out var uv1);
-            draw.AddImageRounded(portrait.Handle, portraitMin, portraitMax, uv0, uv1, 0xFFFFFFFF, diameter * 0.5f);
+            DrawWarpedDisc(draw, plane, portraitLocal, diameter, 0xFFFFFFFF, portrait.Handle, uv0, uv1, true);
         }
         else
         {
-            var initial = Initial(FaceName(card));
-            DrawCentered(draw, fonts.Name, 42f * scaleY, initial, center.Y - 22f * scaleY, origin.X + portraitShift.X, width, Ink);
+            var initial = Initial(shownName ?? FaceName(card));
+            DrawOnPlane(draw, plane, fonts.Name, 42f * scaleY, initial, portraitLocal + new Vector2(diameter * 0.5f, diameter * 0.38f), Ink);
         }
 
-        draw.AddCircle(center, diameter * 0.5f, Color(Ring), 64, Math.Max(1f, 4f * scaleY));
+        DrawDiscRing(draw, plane, portraitLocal + new Vector2(diameter * 0.5f), diameter * 0.5f, Color(Ring), Math.Max(1.4f, 3.2f * scaleY));
 
-        if (Marked(card) && seal != null)
+        if (shownName == null && Marked(card) && seal != null)
         {
-            var sealShift = new Vector2(tilt.X * 1.6f, tilt.Y * 1.1f) * scaleY;
-            var sealSize = width * 0.30f;
-            var sealMin = new Vector2(max.X - sealSize - 6f * scaleX, origin.Y + 6f * scaleY) + sealShift;
-            draw.AddImage(seal.Handle, sealMin, sealMin + new Vector2(sealSize, sealSize));
+            var sealSize = width * 0.22f;
+            var sealLocal = new Vector2(width - sealSize - 10f * scaleX, 10f * scaleY);
+            DrawWarpedImage(draw, plane, seal.Handle, sealLocal, new Vector2(sealSize), Vector2.Zero, Vector2.One, 0xFFFFFFFF);
         }
 
-        var y = portraitMax.Y + 12f * scaleY;
+        var y = portraitLocal.Y + diameter + 12f * scaleY;
+        if (shownName != null)
+        {
+            DrawOnPlane(draw, plane, fonts.Body, 16f * scaleY, "Alternate", new Vector2(width * 0.5f, y + 8f * scaleY), InkSoft);
+            DrawOnPlane(draw, plane, fonts.Name, 28f * scaleY, shownName, new Vector2(width * 0.5f, y + 34f * scaleY), Ink);
+            DrawOnPlane(draw, plane, fonts.Body, 15f * scaleY, footer ?? "", new Vector2(width * 0.5f, height - 22f * scaleY), InkSoft);
+            return;
+        }
+
         foreach (var line in Lines(card))
         {
-            var lineShift = new Vector2(tilt.X * 1.1f, tilt.Y * 0.7f) * scaleY;
             if (line.Divider)
             {
-                DrawDivider(draw, origin.X + lineShift.X, y + lineShift.Y, width, scaleY);
+                DrawDivider(draw, plane, y, scaleY);
                 y += 18f * scaleY;
                 continue;
             }
 
             if (line.Heart)
             {
-                DrawHeart(draw, new Vector2(origin.X + width * 0.5f, y + 12f * scaleY) + lineShift, 7f * scaleY);
+                DrawHeart(draw, plane.Project(width * 0.5f, y + 12f * scaleY), 7f * plane.Scale(width * 0.5f, y));
                 y += 22f * scaleY;
                 continue;
             }
 
             var font = line.Kanji ? fonts.Kanji : line.Strong ? fonts.Name : fonts.Body;
-            DrawCentered(draw, font, line.Size * scaleY, line.Text, y + lineShift.Y, origin.X + lineShift.X, width, line.Soft ? InkSoft : Ink);
+            DrawOnPlane(draw, plane, font, line.Size * scaleY, line.Text, new Vector2(width * 0.5f, y + line.Size * 0.35f * scaleY), line.Soft ? InkSoft : Ink);
             y += (line.Size + 4f) * scaleY;
         }
+
+        DrawOnPlane(draw, plane, fonts.Body, 15f * scaleY, footer ?? "", new Vector2(width * 0.5f, height - 22f * scaleY), InkSoft);
+    }
+
+    private readonly record struct Plane(Vector2 Origin, float Width, float Height, Vector2 Tilt)
+    {
+        public Vector2 Project(float x, float y)
+        {
+            return Project(x, y, out _);
+        }
+
+        public float Scale(float x, float y)
+        {
+            Project(x, y, out var scale);
+            return scale;
+        }
+
+        private Vector2 Project(float x, float y, out float scale)
+        {
+            var nx = x / Math.Max(Width, 1f) * 2f - 1f;
+            var ny = y / Math.Max(Height, 1f) * 2f - 1f;
+            var tx = Math.Clamp(Tilt.X, -0.8f, 0.8f);
+            var ty = Math.Clamp(Tilt.Y, -0.8f, 0.8f);
+            var depth = Math.Clamp(-(nx * tx * 0.11f + ny * ty * 0.08f), -0.12f, 0.12f);
+            var maxScale = 1f / (1f - Math.Min(0.12f, MathF.Abs(tx) * 0.11f + MathF.Abs(ty) * 0.08f));
+            var fit = Math.Min(1f, 1.025f / maxScale);
+            scale = fit / (1f + depth);
+            var center = Origin + new Vector2(Width, Height) * 0.5f;
+            return center + new Vector2(nx * Width * 0.5f, ny * Height * 0.5f) * scale;
+        }
+    }
+
+    public static void ResetBack()
+    {
+        recordScroll = 0f;
     }
 
     public static void DrawBack(JsonElement card, CardFonts fonts, Vector2 tilt, float scaleX = 1f, bool showRecord = true)
@@ -121,8 +160,8 @@ internal static class CardFace
         var origin = ImGui.GetCursorScreenPos();
         var draw = ImGui.GetWindowDrawList();
         var width = Width * scaleX;
-        var max = origin + new Vector2(width, Height);
-        DrawChrome(draw, origin, max, card, tilt, Math.Min(scaleX, 1f));
+        var plane = new Plane(origin, width, Height, tilt);
+        DrawChrome(draw, plane, card, Math.Min(scaleX, 1f));
 
         if (scaleX < 0.38f)
         {
@@ -130,10 +169,8 @@ internal static class CardFace
             return;
         }
 
-        var labelShift = new Vector2(tilt.X * 0.8f, tilt.Y * 0.5f);
-        var nameShift = new Vector2(tilt.X * 1.1f, tilt.Y * 0.7f);
-        DrawCentered(draw, fonts.Body, 13f, "✦  Character record  ✦", origin.Y + 22f + labelShift.Y, origin.X + labelShift.X, width, Label);
-        DrawCentered(draw, fonts.Name, 26f, FaceName(card), origin.Y + 42f + nameShift.Y, origin.X + nameShift.X, width, Ink);
+        DrawOnPlane(draw, plane, fonts.Body, 13f, "✦  Character record  ✦", new Vector2(width * 0.5f, 22f), Label);
+        DrawOnPlane(draw, plane, fonts.Name, 26f, FaceName(card), new Vector2(width * 0.5f, 42f), Ink);
 
         if (scaleX < 0.98f || !showRecord)
         {
@@ -141,51 +178,15 @@ internal static class CardFace
             return;
         }
 
-        ImGui.SetCursorScreenPos(origin + new Vector2(22f, 84f));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.BeginChild("##record", new Vector2(Width - 44f, Height - 150f), false, ImGuiWindowFlags.NoBackground);
-        var any = false;
-        foreach (var detail in Details(card))
-        {
-            any = true;
-            if (detail.Label == "Backstory")
-            {
-                ImGui.Spacing();
-                ImGui.PushStyleColor(ImGuiCol.Text, Label);
-                ImGui.TextUnformatted("Backstory");
-                ImGui.PopStyleColor();
-                ImGui.PushStyleColor(ImGuiCol.Text, Ink);
-                ImGui.TextWrapped(detail.Value);
-                ImGui.PopStyleColor();
-                continue;
-            }
-
-            ImGui.PushStyleColor(ImGuiCol.Text, Label);
-            ImGui.TextUnformatted(detail.Label);
-            ImGui.PopStyleColor();
-            ImGui.PushStyleColor(ImGuiCol.Text, Ink);
-            ImGui.TextWrapped(detail.Value);
-            ImGui.PopStyleColor();
-            ImGui.Spacing();
-        }
-
-        if (!any)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Text, InkSoft);
-            ImGui.TextWrapped("This story is still being written.");
-            ImGui.PopStyleColor();
-        }
-
-        ImGui.EndChild();
-        ImGui.PopStyleColor();
+        DrawRecord(draw, plane, card, fonts);
         ImGui.SetCursorScreenPos(origin);
         ImGui.Dummy(new Vector2(Width, Height));
     }
 
     public static void DrawEffects(ImDrawListPtr draw, Vector2 origin, float width, float height, Vector2 tilt, float time, bool hover, float burst)
     {
-        var max = origin + new Vector2(width, height);
-        draw.PushClipRect(origin, max, true);
+        var plane = new Plane(origin, width, height, tilt);
+        draw.PushClipRect(origin - new Vector2(EdgePad), origin + new Vector2(width, height) + new Vector2(EdgePad), true);
 
         var shineCenter = tilt.X * 0.5f + 0.5f;
         var glow = hover ? 1f : 0.55f;
@@ -209,18 +210,30 @@ internal static class CardFace
 
                 var warm = 0.55f + 0.45f * MathF.Sin((u - center) * 9f + v * 2f);
                 var color = new Vector4(1f, 0.94f - warm * 0.08f, 0.82f + warm * 0.12f, sheen);
-                draw.AddRectFilled(
-                    new Vector2(origin.X + width * u0, y0),
-                    new Vector2(origin.X + width * u1, y1 + 0.5f),
+                Quad(
+                    draw,
+                    plane.Project(width * u0, y0 - origin.Y),
+                    plane.Project(width * u1, y0 - origin.Y),
+                    plane.Project(width * u1, y1 - origin.Y),
+                    plane.Project(width * u0, y1 - origin.Y),
                     Color(color));
             }
         }
 
-        var light = origin + new Vector2(shineCenter * width, (tilt.Y * 0.5f + 0.5f) * height);
+        var lightLocal = new Vector2(shineCenter * width, (tilt.Y * 0.5f + 0.5f) * height);
         for (var i = 6; i >= 1; i--)
         {
             var radius = (18f + i * 16f) * Math.Max(width / Width, 0.2f);
-            draw.AddCircleFilled(light, radius, Color(new Vector4(1f, 0.96f, 0.88f, 0.012f * glow)), 24);
+            DrawWarpedDisc(
+                draw,
+                plane,
+                lightLocal - new Vector2(radius),
+                radius * 2f,
+                Color(new Vector4(1f, 0.96f, 0.88f, 0.012f * glow)),
+                default,
+                Vector2.Zero,
+                Vector2.Zero,
+                false);
         }
 
         for (var i = 0; i < 10; i++)
@@ -230,7 +243,7 @@ internal static class CardFace
             var twinkle = 0.5f + 0.5f * MathF.Sin(time * (1.4f + Hash(i, 3) * 2.2f) + i);
             var size = (0.7f + Hash(i, 4) * 1.3f) * (0.4f + twinkle);
             var alpha = (hover ? 0.55f : 0.22f) * twinkle * twinkle;
-            DrawSpark(draw, new Vector2(px, py) + tilt * 0.8f, size, alpha);
+            DrawSpark(draw, plane.Project(px - origin.X, py - origin.Y), size * plane.Scale(px - origin.X, py - origin.Y), alpha);
         }
 
         if (burst > 0f)
@@ -239,8 +252,8 @@ internal static class CardFace
             {
                 var angle = i * MathF.PI / 6f;
                 var dist = (1f - burst) * Math.Min(width, height) * 0.48f;
-                var at = origin + new Vector2(width, height) * 0.5f + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * dist;
-                DrawSpark(draw, at, 2.4f + burst * 2f, burst);
+                var local = new Vector2(width, height) * 0.5f + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * dist;
+                DrawSpark(draw, plane.Project(local.X, local.Y), 2.4f + burst * 2f, burst);
             }
         }
 
@@ -249,22 +262,25 @@ internal static class CardFace
 
     public static void DrawShadow(ImDrawListPtr draw, Vector2 origin, Vector2 tilt, float lift)
     {
-        var drop = new Vector2(-tilt.X * 6f, 4f + lift * 0.8f);
-        for (var i = 4; i >= 1; i--)
+        var plane = new Plane(origin, Width, Height, tilt);
+        var drop = new Vector2(-tilt.X * 10f, 8f + lift * 0.7f);
+        for (var i = 3; i >= 1; i--)
         {
-            var shift = drop + new Vector2(0.6f * i, 2.2f * i);
-            var alpha = 0.045f + i * 0.028f;
-            draw.AddRectFilled(
-                origin + shift,
-                origin + shift + new Vector2(Width, Height),
-                Color(new Vector4(0f, 0f, 0f, alpha)),
-                10f);
+            var shift = drop + new Vector2(0f, 5f * i);
+            Quad(
+                draw,
+                plane.Project(0f, 0f) + shift,
+                plane.Project(Width, 0f) + shift,
+                plane.Project(Width, Height) + shift,
+                plane.Project(0f, Height) + shift,
+                Color(new Vector4(0f, 0f, 0f, 0.05f + i * 0.035f)));
         }
     }
 
-    public static bool DrawTurn(Vector2 origin, float width, bool back)
+    public static bool DrawTurn(Vector2 origin, float width, bool back, Vector2 tilt)
     {
-        var corner = origin + new Vector2(width, Height);
+        var plane = new Plane(origin, width, Height, tilt);
+        var corner = plane.Project(width, Height);
         var draw = ImGui.GetWindowDrawList();
         const float radius = 58f;
         draw.PathClear();
@@ -280,10 +296,30 @@ internal static class CardFace
         return ImGui.InvisibleButton("##flip", new Vector2(radius, radius));
     }
 
-    public static bool DrawLinks(Vector2 origin, bool open)
+    public static bool DrawAlts(Vector2 origin, int count, bool open, Vector2 tilt)
     {
         var draw = ImGui.GetWindowDrawList();
-        var center = origin + new Vector2(30f, Height - 30f);
+        var plane = new Plane(origin, Width, Height, tilt);
+        var center = plane.Project(Width - 30f, 30f);
+        const float radius = 15f;
+        ImGui.SetCursorScreenPos(center - new Vector2(radius, radius));
+        var clicked = ImGui.InvisibleButton("##alts", new Vector2(radius * 2f, radius * 2f));
+        var hovered = ImGui.IsItemHovered();
+        var fill = open || hovered ? Rgb(0x4A, 0x34, 0x28) : Rgb(0x1A, 0x16, 0x20);
+        var ink = open || hovered ? Gold : Flourish;
+        draw.AddCircleFilled(center, radius, Color(fill), 24);
+        draw.AddCircle(center, radius, Color(ink), 24, 1.4f);
+        var label = count > 9 ? "9+" : count.ToString();
+        var size = ImGui.CalcTextSize(label);
+        draw.AddText(center - size * 0.5f, Color(ink), label);
+        return clicked;
+    }
+
+    public static bool DrawLinks(Vector2 origin, bool open, Vector2 tilt)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var plane = new Plane(origin, Width, Height, tilt);
+        var center = plane.Project(30f, Height - 30f);
         const float radius = 15f;
         ImGui.SetCursorScreenPos(center - new Vector2(radius, radius));
         var clicked = ImGui.InvisibleButton("##links", new Vector2(radius * 2f, radius * 2f));
@@ -296,12 +332,19 @@ internal static class CardFace
         return clicked;
     }
 
-    public static bool DrawClose(Vector2 origin)
+    public static bool DrawClose(Vector2 origin, Vector2 tilt)
     {
         var draw = ImGui.GetWindowDrawList();
-        draw.AddText(origin + new Vector2(14f, 12f), Color(InkSoft), "×");
-        ImGui.SetCursorScreenPos(origin + new Vector2(8f, 8f));
+        var plane = new Plane(origin, Width, Height, tilt);
+        var at = plane.Project(14f, 12f);
+        draw.AddText(at, Color(InkSoft), "×");
+        ImGui.SetCursorScreenPos(plane.Project(8f, 8f));
         return ImGui.InvisibleButton("##close", new Vector2(22f, 22f));
+    }
+
+    public static Vector2 OnCard(Vector2 origin, float width, Vector2 tilt, float x, float y)
+    {
+        return new Plane(origin, width, Height, tilt).Project(x, y);
     }
 
     public static IEnumerable<(string Label, string Value)> Details(JsonElement card)
@@ -339,16 +382,23 @@ internal static class CardFace
 
     private static void DrawChrome(ImDrawListPtr draw, Vector2 origin, Vector2 max, JsonElement card, Vector2 tilt, float scale)
     {
-        DrawEdge(draw, origin, max, tilt, scale);
-        draw.AddRectFilled(origin, max, Color(Bottom), 8f * scale);
-        draw.AddRectFilledMultiColor(origin + new Vector2(3, 3) * scale, max - new Vector2(3, 3) * scale, Color(Top), Color(Top), Color(Bottom), Color(Bottom));
-        draw.AddRect(origin, max, Color(Border), 8f * scale, ImDrawFlags.None, Math.Max(1f, 3f * scale));
-        draw.AddRect(origin + new Vector2(5, 5) * scale, max - new Vector2(5, 5) * scale, Color(Inner), 6f * scale, ImDrawFlags.None, Math.Max(1f, 2f * scale));
-        draw.AddRect(origin + new Vector2(8, 8) * scale, max - new Vector2(8, 8) * scale, Color(InnerGold), 5f * scale, ImDrawFlags.None, Math.Max(1f, 2f * scale));
+        DrawChrome(draw, new Plane(origin, max.X - origin.X, max.Y - origin.Y, tilt), card, scale);
+    }
+
+    private static void DrawChrome(ImDrawListPtr draw, Plane plane, JsonElement card, float scale)
+    {
+        var accent = Accent(card);
+        var round = FrameRound(card) * scale;
+        DrawSlab(draw, plane, scale);
+        FillRoundPlane(draw, plane, 0f, round, Color(Bottom));
+        FillRoundPlane(draw, plane, 6f * scale, Math.Max(2f, round - 4f * scale), Color(Top));
+        StrokeRoundPlane(draw, plane, 0f, round, Color(accent), Math.Max(1.4f, 3f * scale));
+        StrokeRoundPlane(draw, plane, 8f * scale, Math.Max(2f, round - 6f * scale), Color(new Vector4(accent.X, accent.Y, accent.Z, 0.45f)), Math.Max(1f, 2f * scale));
+        StrokeRoundPlane(draw, plane, 14f * scale, Math.Max(2f, round - 8f * scale), Color(InnerGold), Math.Max(1f, 1.2f * scale));
 
         var kind = Kind(card);
         if (kind is "pet" or "mistress")
-            DrawFlourishes(draw, origin, max, scale);
+            DrawFlourishes(draw, plane, scale);
     }
 
     private static List<Line> Lines(JsonElement card)
@@ -394,6 +444,35 @@ internal static class CardFace
     {
         if (text.Length > 0)
             lines.Add(new Line(text, size, strong, soft, kanji));
+    }
+
+    private static Vector4 Accent(JsonElement card)
+    {
+        var accent = Text(card, "accent");
+        if (accent.Length == 7 && accent[0] == '#'
+            && byte.TryParse(accent.AsSpan(1, 2), System.Globalization.NumberStyles.HexNumber, null, out var r)
+            && byte.TryParse(accent.AsSpan(3, 2), System.Globalization.NumberStyles.HexNumber, null, out var g)
+            && byte.TryParse(accent.AsSpan(5, 2), System.Globalization.NumberStyles.HexNumber, null, out var b))
+            return Rgb(r, g, b);
+
+        return Text(card, "frame") switch
+        {
+            "Rose" => Rgb(0xFF, 0xA0, 0xBB),
+            "Moonstone" => Rgb(0x97, 0xE3, 0xEC),
+            "Ember" => Rgb(0xFF, 0x99, 0x5E),
+            _ => Border,
+        };
+    }
+
+    private static float FrameRound(JsonElement card)
+    {
+        return Text(card, "frame") switch
+        {
+            "Rose" => 18f,
+            "Moonstone" => 22f,
+            "Ember" => 6f,
+            _ => 8f,
+        };
     }
 
     private static string Kind(JsonElement card)
@@ -447,31 +526,319 @@ internal static class CardFace
             1.5f);
     }
 
-    private static void DrawEdge(ImDrawListPtr draw, Vector2 origin, Vector2 max, Vector2 tilt, float scale)
+    private static void DrawSlab(ImDrawListPtr draw, Plane plane, float scale)
     {
-        var peek = new Vector2(tilt.X, tilt.Y) * (8f * Math.Max(scale, 0.25f));
-        if (peek.LengthSquared() < 0.4f)
+        if (plane.Tilt.LengthSquared() < 0.004f)
             return;
 
-        var dark = Rgb(0x3A, 0x2A, 0x1C);
-        var mid = Border;
-        var lite = Flourish;
-        for (var i = 3; i >= 1; i--)
+        var thick = new Vector2(-plane.Tilt.X, -plane.Tilt.Y) * (8f * Math.Max(scale, 0.25f));
+        var face = new[]
         {
-            var offset = peek * (i / 3f);
-            var color = i == 3 ? dark : i == 2 ? mid : lite;
-            draw.AddRectFilled(origin + offset, max + offset, Color(color), 8f * scale);
+            plane.Project(0f, 0f),
+            plane.Project(plane.Width, 0f),
+            plane.Project(plane.Width, plane.Height),
+            plane.Project(0f, plane.Height),
+        };
+        var dark = Color(Rgb(0x3A, 0x2A, 0x1C));
+        var lite = Color(Flourish);
+        for (var i = 0; i < 4; i++)
+        {
+            var a = face[i];
+            var b = face[(i + 1) % 4];
+            var mid = (a + b) * 0.5f - (face[0] + face[2]) * 0.5f;
+            var facing = Vector2.Dot(mid, thick);
+            Quad(draw, a, b, b + thick, a + thick, facing > 0f ? lite : dark);
         }
     }
 
-    private static void DrawDivider(ImDrawListPtr draw, float left, float y, float width, float scale)
+    private static void FillRoundPlane(ImDrawListPtr draw, Plane plane, float inset, float radius, uint color)
     {
-        var mid = left + width * 0.5f;
-        var half = width * 0.39f;
+        var points = RoundPoints(plane, inset, radius);
+        draw.PathClear();
+        foreach (var point in points)
+            draw.PathLineTo(point);
+        draw.PathFillConvex(color);
+    }
+
+    private static void StrokeRoundPlane(ImDrawListPtr draw, Plane plane, float inset, float radius, uint color, float thickness)
+    {
+        var points = RoundPoints(plane, inset, radius);
+        var closed = new Vector2[points.Length + 1];
+        points.CopyTo(closed, 0);
+        closed[^1] = points[0];
+        draw.AddPolyline(ref closed[0], closed.Length, color, ImDrawFlags.None, thickness);
+    }
+
+    private static Vector2[] RoundPoints(Plane plane, float inset, float radius)
+    {
+        var left = inset;
+        var top = inset;
+        var right = plane.Width - inset;
+        var bottom = plane.Height - inset;
+        var limit = Math.Max(1f, Math.Min(right - left, bottom - top) * 0.5f);
+        radius = Math.Clamp(radius, 0f, limit);
+        const int steps = 7;
+        var points = new Vector2[steps * 4];
+        var index = 0;
+        void Arc(float cx, float cy, float start)
+        {
+            for (var i = 0; i < steps; i++)
+            {
+                var angle = start + i / (float)(steps - 1) * MathF.PI * 0.5f;
+                points[index++] = plane.Project(cx + MathF.Cos(angle) * radius, cy + MathF.Sin(angle) * radius);
+            }
+        }
+
+        Arc(right - radius, top + radius, -MathF.PI * 0.5f);
+        Arc(right - radius, bottom - radius, 0f);
+        Arc(left + radius, bottom - radius, MathF.PI * 0.5f);
+        Arc(left + radius, top + radius, MathF.PI);
+        return points;
+    }
+
+    private static void Quad(ImDrawListPtr draw, Vector2 a, Vector2 b, Vector2 c, Vector2 d, uint color)
+    {
+        draw.AddQuadFilled(a, b, c, d, color);
+    }
+
+    private static void DrawWarpedImage(
+        ImDrawListPtr draw,
+        Plane plane,
+        ImTextureID image,
+        Vector2 local,
+        Vector2 size,
+        Vector2 uv0,
+        Vector2 uv1,
+        uint tint)
+    {
+        draw.AddImageQuad(
+            image,
+            plane.Project(local.X, local.Y),
+            plane.Project(local.X + size.X, local.Y),
+            plane.Project(local.X + size.X, local.Y + size.Y),
+            plane.Project(local.X, local.Y + size.Y),
+            uv0,
+            new Vector2(uv1.X, uv0.Y),
+            uv1,
+            new Vector2(uv0.X, uv1.Y),
+            tint);
+    }
+
+    private static void DrawWarpedDisc(
+        ImDrawListPtr draw,
+        Plane plane,
+        Vector2 local,
+        float diameter,
+        uint tint,
+        ImTextureID image,
+        Vector2 uv0,
+        Vector2 uv1,
+        bool textured)
+    {
+        var radius = diameter * 0.5f;
+        var center = local + new Vector2(radius);
+        const int slices = 48;
+        for (var i = 0; i < slices; i++)
+        {
+            var y0 = center.Y - radius + diameter * i / slices;
+            var y1 = center.Y - radius + diameter * (i + 1) / slices;
+            Chord(center, radius, y0, out var left0, out var right0);
+            Chord(center, radius, y1, out var left1, out var right1);
+            if (right0 <= left0 || right1 <= left1)
+                continue;
+
+            var p0 = plane.Project(left0, y0);
+            var p1 = plane.Project(right0, y0);
+            var p2 = plane.Project(right1, y1);
+            var p3 = plane.Project(left1, y1);
+            if (!textured)
+            {
+                Quad(draw, p0, p1, p2, p3, tint);
+                continue;
+            }
+
+            var v0 = uv0.Y + (uv1.Y - uv0.Y) * ((y0 - (center.Y - radius)) / diameter);
+            var v1 = uv0.Y + (uv1.Y - uv0.Y) * ((y1 - (center.Y - radius)) / diameter);
+            var u0 = uv0.X + (uv1.X - uv0.X) * ((left0 - (center.X - radius)) / diameter);
+            var u1 = uv0.X + (uv1.X - uv0.X) * ((right0 - (center.X - radius)) / diameter);
+            var u2 = uv0.X + (uv1.X - uv0.X) * ((right1 - (center.X - radius)) / diameter);
+            var u3 = uv0.X + (uv1.X - uv0.X) * ((left1 - (center.X - radius)) / diameter);
+            draw.AddImageQuad(image, p0, p1, p2, p3, new Vector2(u0, v0), new Vector2(u1, v0), new Vector2(u2, v1), new Vector2(u3, v1), tint);
+        }
+    }
+
+    private static void Chord(Vector2 center, float radius, float y, out float left, out float right)
+    {
+        var dy = y - center.Y;
+        var half = MathF.Sqrt(Math.Max(0f, radius * radius - dy * dy));
+        left = center.X - half;
+        right = center.X + half;
+    }
+
+    private static void DrawDiscRing(ImDrawListPtr draw, Plane plane, Vector2 center, float radius, uint color, float thickness)
+    {
+        const int steps = 36;
+        var points = new Vector2[steps + 1];
+        for (var i = 0; i <= steps; i++)
+        {
+            var angle = i / (float)steps * MathF.PI * 2f;
+            points[i] = plane.Project(center.X + MathF.Cos(angle) * radius, center.Y + MathF.Sin(angle) * radius);
+        }
+
+        draw.AddPolyline(ref points[0], points.Length, color, ImDrawFlags.None, thickness);
+    }
+
+    private static float recordScroll;
+
+    private static void DrawRecord(ImDrawListPtr draw, Plane plane, JsonElement card, CardFonts fonts)
+    {
+        const float viewTop = 86f;
+        const float viewBottom = Height - 72f;
+        const float left = 28f;
+        var wrapWidth = plane.Width - 56f;
+        var mouse = ImGui.GetMousePos();
+        var over = mouse.X >= plane.Origin.X && mouse.Y >= plane.Origin.Y
+            && mouse.X <= plane.Origin.X + plane.Width
+            && mouse.Y <= plane.Origin.Y + plane.Height;
+        if (over)
+            recordScroll -= ImGui.GetIO().MouseWheel * 36f;
+
+        var blocks = new List<(string Label, List<string> Lines, bool Soft)>();
+        foreach (var detail in Details(card))
+            blocks.Add((detail.Label, WrapLines(fonts.Body, 15f, detail.Value, wrapWidth), false));
+        if (blocks.Count == 0)
+            blocks.Add(("", WrapLines(fonts.Body, 15f, "This story is still being written.", wrapWidth), true));
+
+        var content = 0f;
+        foreach (var block in blocks)
+            content += (block.Label.Length > 0 ? 18f : 0f) + block.Lines.Count * 18f + 10f;
+
+        var view = viewBottom - viewTop;
+        recordScroll = Math.Clamp(recordScroll, 0f, Math.Max(0f, content - view));
+
+        var clipMin = plane.Project(16f, viewTop);
+        var clipMax = clipMin;
+        foreach (var corner in new[]
+        {
+            plane.Project(plane.Width - 16f, viewTop),
+            plane.Project(plane.Width - 16f, viewBottom),
+            plane.Project(16f, viewBottom),
+        })
+        {
+            clipMin = Vector2.Min(clipMin, corner);
+            clipMax = Vector2.Max(clipMax, corner);
+        }
+
+        draw.PushClipRect(clipMin, clipMax, true);
+        var y = viewTop - recordScroll;
+        foreach (var block in blocks)
+        {
+            if (block.Label.Length > 0)
+            {
+                if (y + 16f >= viewTop && y <= viewBottom)
+                    DrawOnPlaneLeft(draw, plane, fonts.Body, 13f, block.Label, new Vector2(left, y), Label);
+                y += 18f;
+            }
+
+            foreach (var line in block.Lines)
+            {
+                if (y + 16f >= viewTop && y <= viewBottom)
+                    DrawOnPlaneLeft(draw, plane, fonts.Body, 15f, line, new Vector2(left, y), block.Soft ? InkSoft : Ink);
+                y += 18f;
+            }
+
+            y += 10f;
+        }
+
+        draw.PopClipRect();
+    }
+
+    private static List<string> WrapLines(Dalamud.Interface.ManagedFontAtlas.IFontHandle font, float size, string text, float maxWidth)
+    {
+        var lines = new List<string>();
+        using (font.Push())
+        {
+            var scale = size / Math.Max(1f, ImGui.GetFontSize());
+            foreach (var paragraph in text.Replace("\r", "").Split('\n'))
+            {
+                if (paragraph.Length == 0)
+                {
+                    lines.Add("");
+                    continue;
+                }
+
+                var current = "";
+                foreach (var word in paragraph.Split(' '))
+                {
+                    var trial = current.Length == 0 ? word : current + " " + word;
+                    if (current.Length == 0 || ImGui.CalcTextSize(trial).X * scale <= maxWidth)
+                        current = trial;
+                    else
+                    {
+                        lines.Add(current);
+                        current = word;
+                    }
+                }
+
+                if (current.Length > 0)
+                    lines.Add(current);
+            }
+        }
+
+        return lines;
+    }
+
+    private static void DrawOnPlaneLeft(
+        ImDrawListPtr draw,
+        Plane plane,
+        Dalamud.Interface.ManagedFontAtlas.IFontHandle font,
+        float size,
+        string text,
+        Vector2 local,
+        Vector4 color)
+    {
+        if (text.Length == 0)
+            return;
+
+        var at = plane.Project(local.X, local.Y);
+        var scale = Math.Clamp(plane.Scale(local.X, local.Y), 0.7f, 1.15f);
+        using (font.Push())
+            draw.AddText(ImGui.GetFont(), size * scale, at, Color(color), text);
+    }
+
+    private static void DrawOnPlane(
+        ImDrawListPtr draw,
+        Plane plane,
+        Dalamud.Interface.ManagedFontAtlas.IFontHandle font,
+        float size,
+        string text,
+        Vector2 local,
+        Vector4 color)
+    {
+        if (text.Length == 0)
+            return;
+
+        var at = plane.Project(local.X, local.Y);
+        var scale = Math.Clamp(plane.Scale(local.X, local.Y), 0.45f, 1.25f);
+        using (font.Push())
+        {
+            var measured = ImGui.CalcTextSize(text);
+            var textScale = size * scale / Math.Max(1f, ImGui.GetFontSize());
+            var width = measured.X * textScale;
+            draw.AddText(ImGui.GetFont(), size * scale, new Vector2(at.X - width * 0.5f, at.Y), Color(color), text);
+        }
+    }
+
+    private static void DrawDivider(ImDrawListPtr draw, Plane plane, float y, float scale)
+    {
         var color = Color(Rgb(0xC0, 0x84, 0xC8, 0xCC));
-        draw.AddLine(new Vector2(mid - half, y + 8f * scale), new Vector2(mid - 12f * scale, y + 8f * scale), color, Math.Max(1f, 1.6f * scale));
-        draw.AddLine(new Vector2(mid + 12f * scale, y + 8f * scale), new Vector2(mid + half, y + 8f * scale), color, Math.Max(1f, 1.6f * scale));
-        DrawSpark(draw, new Vector2(mid, y + 8f * scale), 5.5f * scale, 0.9f);
+        var left = plane.Width * 0.12f;
+        var right = plane.Width * 0.88f;
+        var mid = plane.Width * 0.5f;
+        var lineY = y + 8f * scale;
+        draw.AddLine(plane.Project(left, lineY), plane.Project(mid - 12f * scale, lineY), color, Math.Max(1f, 1.6f * scale));
+        draw.AddLine(plane.Project(mid + 12f * scale, lineY), plane.Project(right, lineY), color, Math.Max(1f, 1.6f * scale));
+        DrawSpark(draw, plane.Project(mid, lineY), 5.5f * scale * plane.Scale(mid, lineY), 0.9f);
     }
 
     private static void DrawHeart(ImDrawListPtr draw, Vector2 center, float size)
@@ -486,20 +853,22 @@ internal static class CardFace
         draw.PathFillConvex(color);
     }
 
-    private static void DrawFlourishes(ImDrawListPtr draw, Vector2 origin, Vector2 max, float scale)
+    private static void DrawFlourishes(ImDrawListPtr draw, Plane plane, float scale)
     {
         var color = Color(Flourish);
-        var inset = 6f * scale;
+        var inset = 8f * scale;
         var arm = 34f * scale;
         var thickness = Math.Max(1f, 2f * scale);
-        draw.AddLine(new Vector2(origin.X + inset, origin.Y + inset + arm), new Vector2(origin.X + inset, origin.Y + inset), color, thickness);
-        draw.AddLine(new Vector2(origin.X + inset, origin.Y + inset), new Vector2(origin.X + inset + arm, origin.Y + inset), color, thickness);
-        draw.AddLine(new Vector2(max.X - inset - arm, origin.Y + inset), new Vector2(max.X - inset, origin.Y + inset), color, thickness);
-        draw.AddLine(new Vector2(max.X - inset, origin.Y + inset), new Vector2(max.X - inset, origin.Y + inset + arm), color, thickness);
-        draw.AddLine(new Vector2(origin.X + inset, max.Y - inset - arm), new Vector2(origin.X + inset, max.Y - inset), color, thickness);
-        draw.AddLine(new Vector2(origin.X + inset, max.Y - inset), new Vector2(origin.X + inset + arm, max.Y - inset), color, thickness);
-        draw.AddLine(new Vector2(max.X - inset - arm, max.Y - inset), new Vector2(max.X - inset, max.Y - inset), color, thickness);
-        draw.AddLine(new Vector2(max.X - inset, max.Y - inset - arm), new Vector2(max.X - inset, max.Y - inset), color, thickness);
+        void Corner(float x, float y, float dx, float dy)
+        {
+            draw.AddLine(plane.Project(x, y), plane.Project(x + dx, y), color, thickness);
+            draw.AddLine(plane.Project(x, y), plane.Project(x, y + dy), color, thickness);
+        }
+
+        Corner(inset, inset, arm, arm);
+        Corner(plane.Width - inset, inset, -arm, arm);
+        Corner(inset, plane.Height - inset, arm, -arm);
+        Corner(plane.Width - inset, plane.Height - inset, -arm, -arm);
     }
 
     private static void DrawSpark(ImDrawListPtr draw, Vector2 at, float size, float alpha)
@@ -514,18 +883,6 @@ internal static class CardFace
     {
         var n = MathF.Sin(index * 12.9898f + salt * 78.233f) * 43758.5453f;
         return n - MathF.Floor(n);
-    }
-
-    private static void DrawCentered(ImDrawListPtr draw, Dalamud.Interface.ManagedFontAtlas.IFontHandle font, float size, string text, float y, float left, float cardWidth, Vector4 color)
-    {
-        using (font.Push())
-        {
-            var measured = ImGui.CalcTextSize(text);
-            var textScale = size / Math.Max(1f, ImGui.GetFontSize());
-            var width = measured.X * textScale;
-            var x = left + (cardWidth - width) * 0.5f;
-            draw.AddText(ImGui.GetFont(), size, new Vector2(x, y), Color(color), text);
-        }
     }
 
     private static void CoverUv(int width, int height, out Vector2 uv0, out Vector2 uv1)
