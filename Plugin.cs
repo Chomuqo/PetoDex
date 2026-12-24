@@ -27,7 +27,6 @@ public sealed class Plugin : IDalamudPlugin
     private const string CommandName = "/petodex";
 
     [PluginService] internal static ICommandManager Commands { get; private set; } = null!;
-    [PluginService] internal static ITargetManager Targets { get; private set; } = null!;
     [PluginService] internal static IChatGui Chat { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static ITextureProvider Textures { get; private set; } = null!;
@@ -38,6 +37,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
 
     private readonly CompanionV2 api = new();
+    private readonly PairingClient pairing = new();
     private readonly SemaphoreSlim apiGate = new(1, 1);
     private readonly Queue<DateTimeOffset> apiCalls = [];
     private readonly CancellationTokenSource lifetime = new();
@@ -74,6 +74,9 @@ public sealed class Plugin : IDalamudPlugin
 
     private bool windowOpen = true;
     private bool collectionOpen;
+    private bool duelOpen;
+    private readonly DuelUi duelUi = new();
+    private readonly DuelWire duelWire = new();
     private bool cardOpen;
     private bool cardBack;
     private bool connectionsOpen;
@@ -105,6 +108,16 @@ public sealed class Plugin : IDalamudPlugin
     private string status = "Not paired.";
     private string? token;
     private string? selectedId;
+    private string? identityCardId;
+    private string? pairSession;
+    private string pairCode = "";
+    private string pairStatus = "Not paired with another plugin.";
+    private string announcedKey = "";
+    private DateTimeOffset nextPairPoll;
+    private bool pairBusy;
+    private bool duelPolling;
+    private DateTimeOffset nextDuelPoll;
+    private string pairPartner = "";
     private string? openCardId;
     private JsonElement? openCard;
     private float savedZoom = 1f;
@@ -130,6 +143,12 @@ public sealed class Plugin : IDalamudPlugin
         LoadDex();
         savedZoom = CardFace.Zoom;
         token = TokenStore.Load();
+        pairSession = PairStore.Load();
+        if (pairSession != null && pairSession.Length != 64)
+        {
+            PairStore.Clear();
+            pairSession = null;
+        }
         if (!api.AcceptsToken(token))
         {
             if (!string.IsNullOrEmpty(token))
@@ -168,6 +187,7 @@ public sealed class Plugin : IDalamudPlugin
         DeckArt.Clear();
         fonts.Dispose();
         api.Dispose();
+        pairing.Dispose();
         lifetime.Dispose();
     }
 
@@ -215,10 +235,15 @@ public sealed class Plugin : IDalamudPlugin
         {
             if (imagesDirty)
                 UploadImages();
+            BindLocalIdentity();
+            TickPairing();
+            TickDuel();
             if (windowOpen)
                 DrawWindow();
             if (collectionOpen)
                 DrawCollection();
+            if (duelOpen)
+                duelUi.Draw(ref duelOpen, fonts, seal, duelWire, ChallengeDuel, AcceptDuel, LeaveDuel, SendDuelMove);
             if (collectionOpen && cacheVerified && !galleryLoading && token != null && !Waiting() && GalleryIncomplete())
                 _ = LoadGalleryAsync();
             if (cardOpen)
@@ -238,13 +263,9 @@ public sealed class Plugin : IDalamudPlugin
 
     private void DrawWindow()
     {
-        CompanionV2.Summary[] list;
+        int entries;
         lock (gate)
-            list = cards.ToArray();
-
-        var bindings = maps
-            .Select(entry => new CompanionUi.Binding(entry.Name, entry.World, entry.CardId, NameOf(entry.CardId)))
-            .ToArray();
+            entries = cacheVerified ? cards.Count : 0;
 
         CompanionUi.Draw(
             ref windowOpen,
@@ -254,11 +275,7 @@ public sealed class Plugin : IDalamudPlugin
             token != null,
             Blocked(),
             ref code,
-            cacheVerified ? list : [],
-            selectedId,
-            bindings,
-            TargetLabel(),
-            selectedId == null ? "" : NameOf(selectedId),
+            entries,
             () =>
             {
                 if (!Blocked())
@@ -270,19 +287,31 @@ public sealed class Plugin : IDalamudPlugin
                     _ = RefreshAsync();
             },
             Disconnect,
-            id => selectedId = id,
-            id =>
+            () => collectionOpen = true,
+            () => duelOpen = true,
+            IdentityLabel(),
+            () =>
             {
-                selectedId = id;
-                OpenFromScreen(id);
+                if (!Blocked())
+                    _ = FindMyCardAsync();
             },
-            BindSelected,
-            ClearTarget,
-            Unbind,
-            favorites,
-            seen,
-            ToggleFavorite,
-            () => collectionOpen = true);
+            pairStatus,
+            pairCode,
+            () =>
+            {
+                if (!pairBusy)
+                    _ = CreatePairAsync();
+            },
+            code =>
+            {
+                if (!pairBusy)
+                    _ = JoinPairAsync(code);
+            },
+            () =>
+            {
+                if (!pairBusy)
+                    _ = LeavePairAsync();
+            });
     }
 
     private void DrawCollection()
@@ -2193,26 +2222,6 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private void BindSelected()
-    {
-        if (selectedId == null)
-        {
-            Chat.Print("PetoDex: pick a card first.");
-            return;
-        }
-
-        if (!TryTarget(out var name, out var world))
-        {
-            Chat.Print("PetoDex: target a player first.");
-            return;
-        }
-
-        maps.RemoveAll(entry => entry.Key == Key(name, world));
-        maps.Add(new MapEntry(name, world, selectedId));
-        SaveMaps();
-        Chat.Print("PetoDex: bound " + name + " to " + NameOf(selectedId) + ".");
-    }
-
     private void DrawCardLinks(Vector2 visual, Vector2 tilt)
     {
         var rows = maps.Where(entry => entry.CardId == openCardId).ToArray();
@@ -2311,13 +2320,6 @@ public sealed class Plugin : IDalamudPlugin
         return extra > 0 ? text + " +" + extra : text;
     }
 
-    private void ToggleFavorite(string id)
-    {
-        if (!favorites.Add(id))
-            favorites.Remove(id);
-        SaveDex();
-    }
-
     private void MarkSeen(string id)
     {
         if (!seen.Add(id))
@@ -2349,6 +2351,7 @@ public sealed class Plugin : IDalamudPlugin
                     seen.Add(id);
             if (saved.Zoom > 0f)
                 CardFace.Zoom = Math.Clamp(saved.Zoom, 0.55f, 2.4f);
+            identityCardId = string.IsNullOrWhiteSpace(saved.Identity) ? null : saved.Identity.Trim();
         }
         catch (Exception ex)
         {
@@ -2361,7 +2364,7 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(dexPath)!);
-            File.WriteAllText(dexPath, JsonSerializer.Serialize(new DexState(favorites.ToArray(), seen.ToArray(), Zoom: CardFace.Zoom)));
+            File.WriteAllText(dexPath, JsonSerializer.Serialize(new DexState(favorites.ToArray(), seen.ToArray(), Zoom: CardFace.Zoom, Identity: identityCardId)));
         }
         catch (Exception ex)
         {
@@ -2482,19 +2485,6 @@ public sealed class Plugin : IDalamudPlugin
         SaveMaps();
     }
 
-    private void ClearTarget()
-    {
-        if (!TryTarget(out var name, out var world))
-        {
-            Chat.Print("PetoDex: target a player first.");
-            return;
-        }
-
-        maps.RemoveAll(entry => entry.Key == Key(name, world));
-        SaveMaps();
-        Chat.Print("PetoDex: cleared " + name + ".");
-    }
-
     private void Disconnect()
     {
         var current = token;
@@ -2526,6 +2516,8 @@ public sealed class Plugin : IDalamudPlugin
         deckLoading = false;
         openFacetId = null;
         collectionOpen = false;
+        duelOpen = false;
+        duelUi.Close();
         cardOpen = false;
         opening = false;
         altsOpen = false;
@@ -2645,27 +2637,553 @@ public sealed class Plugin : IDalamudPlugin
         return clean;
     }
 
-    private string TargetLabel()
-    {
-        return TryTarget(out var name, out var world) ? name + " @ " + world : "";
-    }
-
-    private static bool TryTarget(out string name, out string world)
-    {
-        name = "";
-        world = "";
-        if (Targets.Target is not IPlayerCharacter player)
-            return false;
-
-        name = player.Name.ToString();
-        world = player.HomeWorld.ValueNullable?.Name.ToString() ?? "";
-        return name.Length > 0 && world.Length > 0;
-    }
-
     private string NameOf(string id)
     {
         lock (gate)
             return cards.FirstOrDefault(card => card.Id == id)?.DisplayName ?? id;
+    }
+
+    private string IdentityLabel()
+    {
+        if (string.IsNullOrWhiteSpace(identityCardId))
+            return "Your card is not registered.";
+
+        lock (gate)
+        {
+            var card = cards.FirstOrDefault(entry => entry.Id == identityCardId);
+            if (card == null)
+                return "Registered card is not in this list.";
+            var name = string.IsNullOrWhiteSpace(card.DisplayName) ? "Registered" : card.DisplayName;
+            return "Your card: " + name;
+        }
+    }
+
+    private async Task FindMyCardAsync()
+    {
+        if (token == null || !cacheVerified)
+        {
+            status = "Cards are still loading.";
+            return;
+        }
+
+        if (!TryLocalName(out var character))
+        {
+            status = "Log in to a character first.";
+            return;
+        }
+
+        var current = token;
+        busy = true;
+        status = "Looking for your card…";
+        try
+        {
+            await LoadMissingProfilesAsync(current);
+            await OnFramework(() => FinishIdentityScan(current, character));
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() =>
+            {
+                status = Friendly(ex);
+                Log.Warning("PetoDex could not scan for your card.");
+            });
+        }
+        finally
+        {
+            await OnFramework(() => busy = false);
+        }
+    }
+
+    private void FinishIdentityScan(string current, string character)
+    {
+        if (token != current)
+            return;
+
+        var matches = new List<string>();
+        var missing = false;
+        lock (gate)
+        {
+            foreach (var card in cards)
+            {
+                if (!gallery.TryGetValue(card.Id, out var face) || face.Card.ValueKind != JsonValueKind.Object)
+                {
+                    missing = true;
+                    continue;
+                }
+
+                if (ClaimsCharacter(face.Card, character))
+                    matches.Add(card.Id);
+            }
+        }
+
+        if (missing)
+        {
+            status = "Some cards could not be read. Try again.";
+            return;
+        }
+
+        if (matches.Count == 0)
+        {
+            status = "No card matches this character.";
+            return;
+        }
+
+        if (matches.Count > 1)
+        {
+            status = "More than one card matches this character.";
+            return;
+        }
+
+        identityCardId = matches[0];
+        SaveDex();
+        BindLocalIdentity();
+        status = IdentityLabel();
+    }
+
+    private void BindLocalIdentity()
+    {
+        if (string.IsNullOrWhiteSpace(identityCardId))
+            return;
+
+        var player = Objects.LocalPlayer;
+        if (player == null)
+            return;
+
+        var name = player.Name.ToString()?.Trim() ?? "";
+        var world = player.HomeWorld.ValueNullable?.Name.ToString() ?? "";
+        if (name.Length == 0 || world.Length == 0)
+            return;
+
+        var key = Key(name, world);
+        var existing = maps.FirstOrDefault(entry => entry.Key == key);
+        if (existing != null && existing.CardId == identityCardId)
+            return;
+
+        maps.RemoveAll(entry => entry.Key == key);
+        maps.Add(new MapEntry(name, world, identityCardId));
+        SaveMaps();
+    }
+
+    private void TickPairing()
+    {
+        if (pairSession == null || pairBusy || DateTimeOffset.UtcNow < nextPairPoll)
+            return;
+        if (!windowOpen && !cardOpen && !duelOpen)
+            return;
+
+        nextPairPoll = DateTimeOffset.UtcNow.AddSeconds(5);
+        _ = PollPairAsync();
+    }
+
+    private async Task CreatePairAsync()
+    {
+        if (string.IsNullOrWhiteSpace(identityCardId))
+        {
+            pairStatus = "Find your card first.";
+            return;
+        }
+
+        pairBusy = true;
+        pairStatus = "Creating a pair code…";
+        try
+        {
+            if (pairSession != null)
+                await pairing.LeaveAsync(pairSession, lifetime.Token);
+
+            var created = await pairing.CreateAsync(lifetime.Token);
+            await OnFramework(() =>
+            {
+                pairSession = created.Token;
+                pairCode = created.Code;
+                PairStore.Save(created.Token);
+                announcedKey = "";
+                pairStatus = "Give this code to the other player.";
+            });
+            await AnnouncePairAsync();
+        }
+        catch (Exception)
+        {
+            await OnFramework(() => pairStatus = "Could not reach the pairing server.");
+            Log.Warning("PetoDex could not create a pair code.");
+        }
+        finally
+        {
+            pairBusy = false;
+        }
+    }
+
+    private async Task JoinPairAsync(string code)
+    {
+        if (string.IsNullOrWhiteSpace(identityCardId))
+        {
+            pairStatus = "Find your card first.";
+            return;
+        }
+
+        pairBusy = true;
+        pairStatus = "Joining…";
+        try
+        {
+            var session = await pairing.JoinAsync(code, lifetime.Token);
+            await OnFramework(() =>
+            {
+                pairSession = session;
+                pairCode = "";
+                PairStore.Save(session);
+                announcedKey = "";
+                pairStatus = "Paired. Waiting for the other character.";
+            });
+            await AnnouncePairAsync();
+            await PollPairAsync();
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => pairStatus = ex is InvalidOperationException ? ex.Message : "Could not reach the pairing server.");
+            Log.Warning("PetoDex could not join a pair.");
+        }
+        finally
+        {
+            pairBusy = false;
+        }
+    }
+
+    private async Task LeavePairAsync()
+    {
+        var session = pairSession;
+        pairBusy = true;
+        try
+        {
+            if (session != null)
+                await pairing.LeaveAsync(session, lifetime.Token);
+        }
+        catch (Exception)
+        {
+            Log.Warning("PetoDex could not leave the pair cleanly.");
+        }
+        finally
+        {
+            await OnFramework(() =>
+            {
+                PairStore.Clear();
+                pairSession = null;
+                pairCode = "";
+                announcedKey = "";
+                pairStatus = "Not paired with another plugin.";
+                pairPartner = "";
+                duelWire.Clear();
+                pairBusy = false;
+            });
+        }
+    }
+
+    private async Task PollPairAsync()
+    {
+        var session = pairSession;
+        if (session == null)
+            return;
+
+        try
+        {
+            await AnnouncePairAsync();
+            var state = await pairing.StatusAsync(session, lifetime.Token);
+            await OnFramework(() => ApplyPairStatus(state));
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() =>
+            {
+                if (ex is InvalidOperationException && ex.Message == "Pair again.")
+                {
+                    PairStore.Clear();
+                    pairSession = null;
+                    pairCode = "";
+                    pairStatus = "Pairing expired. Create a new code.";
+                    return;
+                }
+
+                pairStatus = "Pairing server is unavailable.";
+            });
+        }
+    }
+
+    private async Task AnnouncePairAsync()
+    {
+        var session = pairSession;
+        if (session == null || string.IsNullOrWhiteSpace(identityCardId))
+            return;
+
+        string name = "";
+        string world = "";
+        await OnFramework(() =>
+        {
+            var player = Objects.LocalPlayer;
+            name = player?.Name.ToString()?.Trim() ?? "";
+            world = player?.HomeWorld.ValueNullable?.Name.ToString() ?? "";
+        });
+        if (name.Length == 0 || world.Length == 0)
+            return;
+
+        var key = identityCardId + "@" + name + "@" + world;
+        if (key == announcedKey)
+            return;
+
+        await pairing.AnnounceAsync(session, identityCardId, NameOf(identityCardId), name, world, lifetime.Token);
+        announcedKey = key;
+    }
+
+    private void ApplyPairStatus(PairingClient.Status state)
+    {
+        if (!state.Paired)
+        {
+            pairCode = state.Code ?? pairCode;
+            pairStatus = pairCode.Length > 0 ? "Give this code to the other player." : "Waiting for the other player.";
+            return;
+        }
+
+        pairCode = "";
+        if (state.Partner == null || state.Partner.Name.Length == 0 || state.Partner.World.Length == 0 || state.Partner.CardId.Length == 0)
+        {
+            pairStatus = "Paired. Waiting for the other character.";
+            return;
+        }
+
+        var key = Key(state.Partner.Name, state.Partner.World);
+        var existing = maps.FirstOrDefault(entry => entry.Key == key);
+        if (existing == null || existing.CardId != state.Partner.CardId)
+        {
+            maps.RemoveAll(entry => entry.Key == key);
+            maps.Add(new MapEntry(state.Partner.Name, state.Partner.World, state.Partner.CardId));
+            SaveMaps();
+        }
+
+        pairPartner = state.Partner.CardName;
+        duelWire.Partner = pairPartner;
+        pairStatus = "Paired with " + state.Partner.CardName + ".";
+    }
+
+    private void TickDuel()
+    {
+        if (pairSession == null || duelPolling || duelWire.Busy || DateTimeOffset.UtcNow < nextDuelPoll)
+            return;
+        if (!duelOpen && !windowOpen)
+            return;
+
+        nextDuelPoll = DateTimeOffset.UtcNow.AddSeconds(1);
+        _ = PollDuelAsync();
+    }
+
+    private async Task PollDuelAsync()
+    {
+        var session = pairSession;
+        if (session == null)
+            return;
+
+        duelPolling = true;
+        try
+        {
+            var table = await pairing.DuelStateAsync(session, lifetime.Token);
+            await OnFramework(() => ApplyDuelTable(table));
+        }
+        catch (Exception)
+        {
+            await OnFramework(() => duelWire.Notice = "Could not reach the duel.");
+        }
+        finally
+        {
+            duelPolling = false;
+        }
+    }
+
+    private void ApplyDuelTable(PairingClient.DuelTable table)
+    {
+        if (!table.Paired)
+        {
+            duelWire.Clear();
+            return;
+        }
+
+        duelWire.Partner = pairPartner;
+        if (table.Status == "active")
+            duelWire.Start(table);
+        else
+            duelWire.ReadLobby(table);
+
+        if (table.Incoming)
+            pairStatus = (pairPartner.Length > 0 ? pairPartner : "Your partner") + " challenged you to a duel.";
+    }
+
+    private void ChallengeDuel()
+    {
+        if (!duelWire.Busy)
+            _ = ChallengeDuelAsync();
+    }
+
+    private async Task ChallengeDuelAsync()
+    {
+        var session = pairSession;
+        var deck = LocalDuelDeck();
+        if (session == null)
+        {
+            duelWire.Notice = "Pair with another player first.";
+            return;
+        }
+
+        duelWire.Busy = true;
+        try
+        {
+            await pairing.DuelOfferAsync(session, deck, lifetime.Token);
+            var table = await pairing.DuelStateAsync(session, lifetime.Token);
+            await OnFramework(() => ApplyDuelTable(table));
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not challenge.");
+        }
+        finally
+        {
+            duelWire.Busy = false;
+        }
+    }
+
+    private void AcceptDuel()
+    {
+        if (!duelWire.Busy)
+            _ = AcceptDuelAsync();
+    }
+
+    private async Task AcceptDuelAsync()
+    {
+        var session = pairSession;
+        var deck = LocalDuelDeck();
+        if (session == null)
+        {
+            duelWire.Notice = "Pair with another player first.";
+            return;
+        }
+
+        duelWire.Busy = true;
+        try
+        {
+            await pairing.DuelAcceptAsync(session, deck, lifetime.Token);
+            var table = await pairing.DuelStateAsync(session, lifetime.Token);
+            await OnFramework(() => ApplyDuelTable(table));
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not accept the duel.");
+        }
+        finally
+        {
+            duelWire.Busy = false;
+        }
+    }
+
+    private void LeaveDuel()
+    {
+        _ = LeaveDuelAsync();
+    }
+
+    private async Task LeaveDuelAsync()
+    {
+        var session = pairSession;
+        try
+        {
+            if (session != null)
+                await pairing.DuelEndAsync(session, lifetime.Token);
+        }
+        catch (Exception)
+        {
+            Log.Warning("PetoDex could not close the duel cleanly.");
+        }
+        finally
+        {
+            await OnFramework(() => duelWire.Clear());
+        }
+    }
+
+    private bool SendDuelMove(DuelMove move)
+    {
+        if (duelWire.Busy)
+            return false;
+        _ = SendDuelMoveAsync(move);
+        return true;
+    }
+
+    private async Task SendDuelMoveAsync(DuelMove move)
+    {
+        var session = pairSession;
+        if (session == null)
+            return;
+
+        duelWire.Busy = true;
+        try
+        {
+            await pairing.DuelActAsync(session, move, lifetime.Token);
+            var table = await pairing.DuelStateAsync(session, lifetime.Token);
+            await OnFramework(() => ApplyDuelTable(table));
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not send that move.");
+        }
+        finally
+        {
+            duelWire.Busy = false;
+        }
+    }
+
+    private string LocalDuelDeck()
+    {
+        string? key = null;
+        string display = "";
+        lock (gate)
+        {
+            if (!string.IsNullOrWhiteSpace(identityCardId)
+                && gallery.TryGetValue(identityCardId, out var face)
+                && face.Card.ValueKind == JsonValueKind.Object)
+                key = DeckBook.KeyFor(face.Card);
+            else if (!string.IsNullOrWhiteSpace(identityCardId))
+                display = cards.FirstOrDefault(card => card.Id == identityCardId)?.DisplayName ?? "";
+        }
+
+        if (key == null && display.Length > 0)
+        {
+            using var doc = JsonDocument.Parse("{\"displayName\":" + JsonSerializer.Serialize(display) + "}");
+            key = DeckBook.KeyFor(doc.RootElement);
+        }
+
+        return DuelDeck.KeyOrShia(key);
+    }
+
+    private static bool ClaimsCharacter(JsonElement card, string character)
+    {
+        if (ExactField(card, "realName", character) || ExactField(card, "name", character) || ExactField(card, "displayName", character))
+            return true;
+
+        if (!card.TryGetProperty("alts", out var alts) || alts.ValueKind != JsonValueKind.Array)
+            return false;
+
+        foreach (var alt in alts.EnumerateArray())
+        {
+            if (alt.ValueKind == JsonValueKind.Object && ExactField(alt, "name", character))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ExactField(JsonElement card, string field, string character)
+    {
+        if (!card.TryGetProperty(field, out var value) || value.ValueKind != JsonValueKind.String)
+            return false;
+        var text = value.GetString()?.Trim() ?? "";
+        return text.Length > 0 && string.Equals(text, character, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryLocalName(out string name)
+    {
+        name = Objects.LocalPlayer?.Name.ToString()?.Trim() ?? "";
+        return name.Length > 0;
     }
 
     private static string Key(string name, string world) => name.Trim() + "@" + world.Trim();
@@ -2722,7 +3240,7 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private sealed record DexState(string[] Favorites, string[] Seen, string[]? Collected = null, float Zoom = 1f);
+    private sealed record DexState(string[] Favorites, string[] Seen, string[]? Collected = null, float Zoom = 1f, string? Identity = null);
 
     internal sealed class GalleryFace
     {

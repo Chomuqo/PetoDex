@@ -1,6 +1,6 @@
 # PetoDex
 
-Dalamud plugin for the PetoDex companion. It shows a mapped card on your own screen. Nothing about it is sent to the game server.
+Dalamud plugin for the PetoDex companion. It shows cards on your own screen, keeps a collection, and lets paired players duel. Nothing about it is sent to the game server.
 
 ## Install
 
@@ -16,6 +16,8 @@ https://raw.githubusercontent.com/Chomuqo/PetoDex/main/pluginmaster.json
 
 ## Use
 
-`/petodex` opens the companion. Pair it from PetoDex under Settings, Connected Apps. Right-click a mapped player and choose View card.
+`/petodex` opens the companion. Pair it from PetoDex under Settings, Connected Apps.
 
-Character bindings stay on your computer.
+Home opens Collection and Duel. Pair finds your own card and links you to another player. Right-click a paired character and choose View card.
+
+Character mappings stay on your computer.

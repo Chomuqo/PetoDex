@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures.TextureWraps;
-using PetoDex.V2;
 
 namespace PetoDex;
 
@@ -24,14 +22,10 @@ internal static class CompanionUi
     private static readonly Vector4 CreamInk = Rgb(0x26, 0x19, 0x26);
     private static readonly Vector4 Mute = Rgb(0xBE, 0xAA, 0xBA);
 
-    public readonly record struct Binding(string Name, string World, string CardId, string CardName);
-
     public readonly record struct DeckView(string? CardId, string OwnerName, IReadOnlyList<Deck.Card> Cards, bool Loading);
 
     private static int tab;
-    private static string? bindCardId;
-    private static string cardFilter = "";
-    private static bool favoritesOnly;
+    private static string pairJoin = "";
 
     public static void OpenOptions() => tab = 2;
 
@@ -43,26 +37,22 @@ internal static class CompanionUi
         bool paired,
         bool busy,
         ref string code,
-        IReadOnlyList<CompanionV2.Summary> cards,
-        string? selectedId,
-        IReadOnlyList<Binding> bindings,
-        string target,
-        string selectedName,
+        int entries,
         Action onPair,
         Action onRefresh,
         Action onDisconnect,
-        Action<string> onSelect,
-        Action<string> onOpen,
-        Action onBind,
-        Action onClear,
-        Action<string, string> onUnbind,
-        IReadOnlyCollection<string> favorites,
-        IReadOnlyCollection<string> seen,
-        Action<string> onFavorite,
-        Action onCollection)
+        Action onCollection,
+        Action onDuel,
+        string identity,
+        Action onFindCard,
+        string pairStatus,
+        string pairCode,
+        Action onCreatePair,
+        Action<string> onJoinPair,
+        Action onLeavePair)
     {
-        ImGui.SetNextWindowSize(new Vector2(460f, 700f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSizeConstraints(new Vector2(430f, 580f), new Vector2(640f, 920f));
+        ImGui.SetNextWindowSize(new Vector2(420f, 620f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSizeConstraints(new Vector2(400f, 520f), new Vector2(560f, 820f));
         PushChrome();
         try
         {
@@ -81,7 +71,7 @@ internal static class CompanionUi
                 DrawChassis(origin, size, fonts, seal, paired, busy);
 
                 HandleDrag(origin, size);
-                DrawClose(origin, size, ref windowOpen);
+                DrawClose(origin, size, fonts, ref windowOpen);
 
                 using (fonts.Ui.Push())
                 {
@@ -99,7 +89,7 @@ internal static class CompanionUi
                             if (!paired)
                                 DrawPairing(ref code, busy, onPair);
                             else
-                                DrawHome(cards, selectedId, bindings, target, selectedName, busy, onRefresh, onDisconnect, onSelect, onOpen, onBind, onClear, onUnbind, favorites, seen, onFavorite, onCollection);
+                                DrawHome(busy, onRefresh, onDisconnect, onCollection, onDuel, identity, onFindCard, pairStatus, pairCode, onCreatePair, onJoinPair, onLeavePair);
                         }
                         finally
                         {
@@ -111,7 +101,7 @@ internal static class CompanionUi
                         ImGui.EndChild();
                     }
 
-                    DrawFooter(origin, size, paired, cards.Count, bindings.Count, fonts);
+                    DrawFooter(origin, size, paired, entries, fonts);
                 }
             }
             finally
@@ -234,19 +224,14 @@ internal static class CompanionUi
         draw.AddRect(min + new Vector2(3f, 3f), max - new Vector2(3f, 3f), Color(Rgb(0xF4, 0xEF, 0xE6, 0x12)), 10f, ImDrawFlags.None, 1f);
     }
 
-    private static void DrawFooter(Vector2 origin, Vector2 size, bool paired, int entries, int bindings, CardFonts fonts)
+    private static void DrawFooter(Vector2 origin, Vector2 size, bool paired, int entries, CardFonts fonts)
     {
         var draw = ImGui.GetWindowDrawList();
         var y = origin.Y + size.Y - 30f;
         draw.AddLine(new Vector2(origin.X + 24f, y), new Vector2(origin.X + size.X - 24f, y), Color(Rgb(0xC9, 0xA1, 0x5A, 0x55)), 1f);
-        var left = paired ? entries + (entries == 1 ? " entry" : " entries") : "Unlinked";
-        var right = bindings + (bindings == 1 ? " binding" : " bindings");
+        var left = paired ? entries + (entries == 1 ? " card" : " cards") : "Unlinked";
         using (fonts.Ui.Push())
-        {
             draw.AddText(ImGui.GetFont(), 13f, new Vector2(origin.X + 26f, y + 8f), Color(Mute), left);
-            var width = ImGui.CalcTextSize(right).X * (13f / Math.Max(1f, ImGui.GetFontSize()));
-            draw.AddText(ImGui.GetFont(), 13f, new Vector2(origin.X + size.X - 26f - width, y + 8f), Color(Mute), right);
-        }
     }
 
     private static void HandleDrag(Vector2 origin, Vector2 size)
@@ -257,15 +242,22 @@ internal static class CompanionUi
             ImGui.SetWindowPos(ImGui.GetWindowPos() + ImGui.GetIO().MouseDelta);
     }
 
-    private static void DrawClose(Vector2 origin, Vector2 size, ref bool windowOpen)
+    private static void DrawClose(Vector2 origin, Vector2 size, CardFonts fonts, ref bool windowOpen)
     {
         var draw = ImGui.GetWindowDrawList();
         var at = origin + new Vector2(size.X - 28f, 28f);
-        var hovered = ImGui.IsMouseHoveringRect(at - new Vector2(12f, 12f), at + new Vector2(12f, 12f));
+        var hit = new Vector2(12f, 12f);
+        var hovered = ImGui.IsMouseHoveringRect(at - hit, at + hit);
         draw.AddCircle(at, 11f, Color(hovered ? Gold : Border), 20, 1.3f);
-        draw.AddText(at + new Vector2(-4.5f, -8f), Color(hovered ? Cream : InkSoft), "×");
-        ImGui.SetCursorScreenPos(at - new Vector2(12f, 12f));
-        if (ImGui.InvisibleButton("##companion-close", new Vector2(24f, 24f)))
+        using (fonts.Ui.Push())
+        {
+            const string mark = "×";
+            var text = ImGui.CalcTextSize(mark);
+            draw.AddText(at - text * 0.5f, Color(hovered ? Cream : InkSoft), mark);
+        }
+
+        ImGui.SetCursorScreenPos(at - hit);
+        if (ImGui.InvisibleButton("##companion-close", hit * 2f))
             windowOpen = false;
     }
 
@@ -308,37 +300,32 @@ internal static class CompanionUi
     }
 
     private static void DrawHome(
-        IReadOnlyList<CompanionV2.Summary> cards,
-        string? selectedId,
-        IReadOnlyList<Binding> bindings,
-        string target,
-        string selectedName,
         bool busy,
         Action onRefresh,
         Action onDisconnect,
-        Action<string> onSelect,
-        Action<string> onOpen,
-        Action onBind,
-        Action onClear,
-        Action<string, string> onUnbind,
-        IReadOnlyCollection<string> favorites,
-        IReadOnlyCollection<string> seen,
-        Action<string> onFavorite,
-        Action onCollection)
+        Action onCollection,
+        Action onDuel,
+        string identity,
+        Action onFindCard,
+        string pairStatus,
+        string pairCode,
+        Action onCreatePair,
+        Action<string> onJoinPair,
+        Action onLeavePair)
     {
         DrawTabs();
-        ImGui.Dummy(new Vector2(0f, 8f));
+        ImGui.Dummy(new Vector2(0f, 10f));
         if (tab == 1)
-            DrawBinds(cards, bindings, onUnbind);
+            DrawPair(busy, identity, onFindCard, pairStatus, pairCode, onCreatePair, onJoinPair, onLeavePair);
         else if (tab == 2)
             DrawOptions(busy, onRefresh, onDisconnect);
         else
-            DrawCards(cards, selectedId, target, selectedName, busy, onRefresh, onSelect, onOpen, onBind, onClear, favorites, seen, onFavorite, onCollection);
+            DrawPlay(onCollection, onDuel);
     }
 
     private static void DrawTabs()
     {
-        var labels = new[] { "Cards", "Binds", "Options" };
+        var labels = new[] { "Home", "Pair", "Options" };
         var width = (ImGui.GetContentRegionAvail().X - 16f) / 3f;
         for (var i = 0; i < labels.Length; i++)
         {
@@ -349,148 +336,47 @@ internal static class CompanionUi
         }
     }
 
-    private static void DrawCards(
-        IReadOnlyList<CompanionV2.Summary> cards,
-        string? selectedId,
-        string target,
-        string selectedName,
-        bool busy,
-        Action onRefresh,
-        Action<string> onSelect,
-        Action<string> onOpen,
-        Action onBind,
-        Action onClear,
-        IReadOnlyCollection<string> favorites,
-        IReadOnlyCollection<string> seen,
-        Action<string> onFavorite,
-        Action onCollection)
+    private static void DrawPlay(Action onCollection, Action onDuel)
     {
-        if (GoldButton("Refresh", new Vector2(100f, 30f), primary: false) && !busy)
-            onRefresh();
-        ImGui.SameLine();
-        if (GoldButton(favoritesOnly ? "Favorites" : "All cards", new Vector2(100f, 30f), favoritesOnly))
-            favoritesOnly = !favoritesOnly;
-        ImGui.SameLine();
-        if (GoldButton("Collection", new Vector2(110f, 30f), primary: true))
+        Caption("PLAY");
+        ImGui.Dummy(new Vector2(0f, 4f));
+        if (GoldButton("Collection", new Vector2(-1f, 36f), primary: true))
             onCollection();
-
-        ImGui.Dummy(new Vector2(0f, 8f));
-        Caption("DEX");
-        ImGui.SetNextItemWidth(-1f);
-        ImGui.InputTextWithHint("##card-filter", "Search cards", ref cardFilter, 64);
-        var listHeight = Math.Max(120f, ImGui.GetContentRegionAvail().Y - 148f);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Rgb(0x12, 0x0E, 0x16));
-        ImGui.BeginChild("##entries", new Vector2(-1f, listHeight), true);
-        try
-        {
-            if (cards.Count == 0)
-            {
-                ImGui.Dummy(new Vector2(0f, 12f));
-                ImGui.TextDisabled("No entries are available.");
-            }
-
-            var shown = 0;
-            for (var i = 0; i < cards.Count; i++)
-            {
-                var id = cards[i].Id ?? "";
-                var name = cards[i].DisplayName ?? "";
-                if (favoritesOnly && !favorites.Contains(id))
-                    continue;
-                if (cardFilter.Length > 0 && name.IndexOf(cardFilter, StringComparison.OrdinalIgnoreCase) < 0)
-                    continue;
-                shown++;
-                DrawDexTile(i + 1, cards[i], selectedId == id, favorites.Contains(id), seen.Contains(id), onSelect, onOpen, onFavorite);
-            }
-
-            if (cards.Count > 0 && shown == 0)
-            {
-                ImGui.Dummy(new Vector2(0f, 12f));
-                ImGui.TextDisabled("No cards match that search.");
-            }
-        }
-        finally
-        {
-            ImGui.EndChild();
-            ImGui.PopStyleColor();
-        }
-
-        ImGui.Dummy(new Vector2(0f, 8f));
-        Caption("BIND");
-        DrawBindPanel(target, selectedName, onBind, onClear);
+        ImGui.Dummy(new Vector2(0f, 4f));
+        if (GoldButton("Duel", new Vector2(-1f, 32f), primary: false))
+            onDuel();
     }
 
-    private static void DrawBinds(
-        IReadOnlyList<CompanionV2.Summary> cards,
-        IReadOnlyList<Binding> bindings,
-        Action<string, string> onUnbind)
+    private static void DrawPair(
+        bool busy,
+        string identity,
+        Action onFindCard,
+        string pairStatus,
+        string pairCode,
+        Action onCreatePair,
+        Action<string> onJoinPair,
+        Action onLeavePair)
     {
-        if (bindCardId != null && cards.All(card => card.Id != bindCardId))
-            bindCardId = null;
+        Caption("YOU");
+        ImGui.TextWrapped(identity);
+        ImGui.Dummy(new Vector2(0f, 4f));
+        if (GoldButton("Find my card", new Vector2(-1f, 32f), primary: true) && !busy)
+            onFindCard();
 
-        Caption("CARD");
-        var preview = "Select a card";
-        if (bindCardId != null)
-        {
-            var chosen = cards.FirstOrDefault(card => card.Id == bindCardId);
-            preview = chosen == null || string.IsNullOrWhiteSpace(chosen.DisplayName) ? bindCardId : chosen.DisplayName;
-        }
-
-        ImGui.PushStyleColor(ImGuiCol.PopupBg, Screen);
+        ImGui.Dummy(new Vector2(0f, 12f));
+        Caption("PAIR");
+        ImGui.TextWrapped(pairStatus);
+        if (pairCode.Length > 0)
+            ImGui.TextColored(Gold, "Code: " + pairCode);
+        ImGui.Dummy(new Vector2(0f, 4f));
+        if (GoldButton("Create pair code", new Vector2(-1f, 32f), primary: true) && !busy)
+            onCreatePair();
         ImGui.SetNextItemWidth(-1f);
-        if (ImGui.BeginCombo("##bind-card", preview))
-        {
-            try
-            {
-                for (var i = 0; i < cards.Count; i++)
-                {
-                    var card = cards[i];
-                    var id = card.Id ?? "";
-                    if (id.Length == 0)
-                        continue;
-
-                    var name = string.IsNullOrWhiteSpace(card.DisplayName) ? "Unknown" : card.DisplayName;
-                    if (ImGui.Selectable(name + "##bind-pick-" + id, bindCardId == id))
-                        bindCardId = id;
-                }
-            }
-            finally
-            {
-                ImGui.EndCombo();
-            }
-        }
-
-        ImGui.PopStyleColor();
-        ImGui.Dummy(new Vector2(0f, 8f));
-        Caption("BOUND");
-
-        var shown = bindCardId == null
-            ? Array.Empty<Binding>()
-            : bindings.Where(entry => entry.CardId == bindCardId).ToArray();
-
-        var listHeight = Math.Max(120f, ImGui.GetContentRegionAvail().Y - 8f);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Rgb(0x12, 0x0E, 0x16));
-        ImGui.BeginChild("##binds", new Vector2(-1f, listHeight), true);
-        try
-        {
-            if (bindCardId == null)
-            {
-                ImGui.Dummy(new Vector2(0f, 12f));
-                ImGui.TextDisabled("Pick a card to see its bindings.");
-            }
-            else if (shown.Length == 0)
-            {
-                ImGui.Dummy(new Vector2(0f, 12f));
-                ImGui.TextDisabled("No characters are bound to this card.");
-            }
-
-            for (var i = 0; i < shown.Length; i++)
-                DrawBindingRow(i, shown[i], onUnbind);
-        }
-        finally
-        {
-            ImGui.EndChild();
-            ImGui.PopStyleColor();
-        }
+        ImGui.InputTextWithHint("##pair-join", "Enter pair code", ref pairJoin, 8);
+        if (GoldButton("Join pair", new Vector2(-1f, 32f), primary: false) && !busy)
+            onJoinPair(pairJoin);
+        if (GoldButton("Leave pair", new Vector2(-1f, 28f), primary: false) && !busy)
+            onLeavePair();
     }
 
     private static void DrawOptions(bool busy, Action onRefresh, Action onDisconnect)
@@ -504,26 +390,8 @@ internal static class CompanionUi
         if (GoldButton("Disconnect", new Vector2(128f, 30f), primary: false))
             onDisconnect();
         ImGui.Dummy(new Vector2(0f, 14f));
-        Caption("BINDINGS");
-        ImGui.TextWrapped("Character bindings stay on this computer. They are not sent to PetoDex.");
-    }
-
-    private static void DrawBindingRow(int index, Binding entry, Action<string, string> onUnbind)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        var pos = ImGui.GetCursorScreenPos();
-        var width = ImGui.GetContentRegionAvail().X;
-        const float height = 46f;
-        draw.AddRectFilled(pos, pos + new Vector2(width, height - 4f), Color(Rgb(0x18, 0x13, 0x1E)), 7f);
-        draw.AddText(pos + new Vector2(12f, 6f), Color(Ink), entry.Name);
-        draw.AddText(pos + new Vector2(12f, 24f), Color(Mute), entry.World + "  ·  " + entry.CardName);
-
-        ImGui.SetCursorScreenPos(pos + new Vector2(width - 86f, 8f));
-        if (GoldButton("##unbind-" + index, "Remove", new Vector2(74f, 26f), primary: false))
-            onUnbind(entry.Name, entry.World);
-
-        ImGui.SetCursorScreenPos(pos + new Vector2(0f, height));
-        ImGui.Dummy(new Vector2(width, 0f));
+        Caption("CARDS");
+        ImGui.TextWrapped("Open Collection to browse cards. Pair holds your card and the link to another player.");
     }
 
     private static bool TabButton(string label, Vector2 size, bool selected)
@@ -538,106 +406,6 @@ internal static class CompanionUi
         var textSize = ImGui.CalcTextSize(label);
         draw.AddText(pos + (size - textSize) * 0.5f, Color(selected ? Gold : InkSoft), label);
         return clicked;
-    }
-
-    private static void DrawDexTile(
-        int index,
-        CompanionV2.Summary card,
-        bool selected,
-        bool favorite,
-        bool seen,
-        Action<string> onSelect,
-        Action<string> onOpen,
-        Action<string> onFavorite)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        var pos = ImGui.GetCursorScreenPos();
-        var width = ImGui.GetContentRegionAvail().X;
-        const float height = 78f;
-        var id = card.Id ?? "";
-        var name = string.IsNullOrWhiteSpace(card.DisplayName) ? "Unknown" : card.DisplayName;
-        if (id.Length == 0)
-            return;
-
-        ImGui.InvisibleButton("##entry-" + id, new Vector2(width - 36f, height));
-        var hovered = ImGui.IsItemHovered();
-        if (ImGui.IsItemClicked())
-            onSelect(id);
-        if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
-            onOpen(id);
-
-        var fill = selected ? Rgb(0x4A, 0x34, 0x28, 0xE6) : hovered ? Rgb(0x2A, 0x20, 0x30) : Rgb(0x18, 0x13, 0x1E);
-        draw.AddRectFilled(pos, pos + new Vector2(width, height - 6f), Color(fill), 10f);
-        draw.AddRect(pos, pos + new Vector2(width, height - 6f), Color(selected ? Gold : Border), 10f, ImDrawFlags.None, 1.2f);
-        draw.AddRectFilled(pos + new Vector2(10f, 12f), pos + new Vector2(54f, 60f), Color(Rgb(0x2A, 0x20, 0x30)), 8f);
-        draw.AddText(pos + new Vector2(18f, 26f), Color(GoldDeep), index.ToString("00"));
-        draw.AddText(pos + new Vector2(66f, 16f), Color(selected ? Gold : Ink), name);
-        draw.AddText(pos + new Vector2(66f, 40f), Color(seen ? GoldDeep : Mute), seen ? "Seen" : "Unseen");
-
-        ImGui.SetCursorScreenPos(pos + new Vector2(width - 32f, 22f));
-        if (ImGui.InvisibleButton("##fav-" + id, new Vector2(24f, 24f)))
-            onFavorite(id);
-        DeckCard.DrawStar(draw, pos + new Vector2(width - 20f, 34f), 8f, Color(favorite ? Gold : Mute), favorite);
-
-        ImGui.SetCursorScreenPos(pos + new Vector2(0f, height));
-        ImGui.Dummy(new Vector2(width, 0f));
-    }
-
-    private static void DrawEntry(int index, CompanionV2.Summary card, bool selected, Action<string> onSelect, Action<string> onOpen)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        var pos = ImGui.GetCursorScreenPos();
-        var width = ImGui.GetContentRegionAvail().X;
-        const float height = 34f;
-        var id = card.Id ?? "";
-        var name = string.IsNullOrWhiteSpace(card.DisplayName) ? "Unknown" : card.DisplayName;
-        if (id.Length == 0)
-            return;
-
-        ImGui.InvisibleButton("##entry-" + id, new Vector2(width, height));
-        var hovered = ImGui.IsItemHovered();
-        if (ImGui.IsItemClicked())
-            onSelect(id);
-        if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
-            onOpen(id);
-
-        var fill = selected ? Rgb(0x4A, 0x34, 0x28, 0xE6) : hovered ? Rgb(0x2A, 0x20, 0x30) : Rgb(0x18, 0x13, 0x1E);
-        draw.AddRectFilled(pos, pos + new Vector2(width, height - 3f), Color(fill), 7f);
-        if (selected)
-            draw.AddRectFilled(pos, pos + new Vector2(3.5f, height - 3f), Color(Gold), 2f);
-        draw.AddText(pos + new Vector2(12f, 8f), Color(selected ? Gold : GoldDeep), index.ToString("00"));
-        draw.AddText(pos + new Vector2(46f, 8f), Color(Ink), name);
-        if (hovered || selected)
-            draw.AddText(pos + new Vector2(width - 52f, 8f), Color(GoldDeep), "Open");
-    }
-
-    private static void DrawBindPanel(string target, string selectedName, Action onBind, Action onClear)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        var pos = ImGui.GetCursorScreenPos();
-        var width = ImGui.GetContentRegionAvail().X;
-        const float height = 92f;
-        draw.AddRectFilled(pos, pos + new Vector2(width, height), Color(Rgb(0x1E, 0x16, 0x24)), 10f);
-        draw.AddRect(pos, pos + new Vector2(width, height), Color(Rgb(0x8D, 0x73, 0x54, 0x77)), 10f, ImDrawFlags.None, 1f);
-
-        ImGui.SetCursorScreenPos(pos + new Vector2(12f, 8f));
-        ImGui.BeginGroup();
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width - 24f);
-        ImGui.PushStyleColor(ImGuiCol.Text, InkSoft);
-        ImGui.TextWrapped(selectedName.Length == 0 ? "Select an entry, then target a player." : "Selected: " + selectedName);
-        ImGui.PopStyleColor();
-        ImGui.PushStyleColor(ImGuiCol.Text, target.Length == 0 ? Mute : Gold);
-        ImGui.TextWrapped(target.Length == 0 ? "No player targeted." : "Target: " + target);
-        ImGui.PopStyleColor();
-        ImGui.PopTextWrapPos();
-        if (GoldButton("Bind selected", new Vector2(140f, 28f), primary: true))
-            onBind();
-        ImGui.SameLine();
-        if (GoldButton("Clear target", new Vector2(120f, 28f), primary: false))
-            onClear();
-        ImGui.EndGroup();
-        ImGui.SetCursorScreenPos(pos + new Vector2(0f, height + 4f));
-        ImGui.Dummy(new Vector2(width, 0f));
     }
 
     private static bool GoldButton(string label, Vector2 size, bool primary)

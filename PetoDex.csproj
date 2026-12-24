@@ -1,12 +1,12 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.4.1.0</Version>
+    <Version>0.5.0.0</Version>
     <Author>Shia</Author>
     <Name>PetoDex</Name>
-    <Punchline>Shows a PetoDex card for a mapped player.</Punchline>
+    <Punchline>PetoDex cards, collection, and paired duels.</Punchline>
     <Tags>ui;roleplay;cards</Tags>
     <RepoUrl>https://github.com/Chomuqo/PetoDex</RepoUrl>
-    <Description>Reads PetoDex cards through the companion API and shows a mapped card on your own screen. Nothing about it is sent to the game server.</Description>
+    <Description>Reads PetoDex cards through the companion API, shows them on your own screen, and lets paired players duel. Nothing about it is sent to the game server.</Description>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
   </PropertyGroup>

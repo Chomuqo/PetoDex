@@ -3,9 +3,9 @@
     "Author": "Shia",
     "Name": "PetoDex",
     "InternalName": "PetoDex",
-    "AssemblyVersion": "0.4.1.0",
-    "Punchline": "Shows a PetoDex card for a mapped player.",
-    "Description": "Reads PetoDex cards through the companion API and shows a mapped card on your own screen. Nothing about it is sent to the game server.",
+    "AssemblyVersion": "0.5.0.0",
+    "Punchline": "PetoDex cards, collection, and paired duels.",
+    "Description": "Reads PetoDex cards through the companion API, shows them on your own screen, and lets paired players duel. Nothing about it is sent to the game server.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/Chomuqo/PetoDex",
     "Tags": [
@@ -16,6 +16,6 @@
     "DalamudApiLevel": 15,
     "DownloadLinkInstall": "https://github.com/Chomuqo/PetoDex/releases/latest/download/latest.zip",
     "DownloadLinkUpdate": "https://github.com/Chomuqo/PetoDex/releases/latest/download/latest.zip",
-    "LastUpdate": 1798081204
+    "LastUpdate": 1798117054
   }
 ]

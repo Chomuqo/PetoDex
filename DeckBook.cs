@@ -26,6 +26,17 @@ internal static class DeckBook
         return null;
     }
 
+    public static string? KeyFor(JsonElement profile)
+    {
+        foreach (var assignment in Assignments)
+        {
+            if (Named(profile, assignment.Match))
+                return assignment.Match;
+        }
+
+        return null;
+    }
+
     private static bool Named(JsonElement profile, string match)
     {
         foreach (var field in new[] { "displayName", "name", "petName", "nickname" })

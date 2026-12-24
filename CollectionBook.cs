@@ -71,8 +71,8 @@ internal static class CollectionBook
 
             using (fonts.Ui.Push())
             {
-                ImGui.SetCursorPos(new Vector2(28f, 22f) * scale);
-                ImGui.BeginChild("##book-page", new Vector2(size.X - 56f * scale, size.Y - 44f * scale), false, ImGuiWindowFlags.NoBackground);
+                ImGui.SetCursorPos(new Vector2(28f, 40f) * scale);
+                ImGui.BeginChild("##book-page", new Vector2(size.X - 56f * scale, size.Y - 62f * scale), false, ImGuiWindowFlags.NoBackground);
                 try
                 {
                     DrawSpread(fonts, seal, cards, faces, deck, profile, portrait, portraitWidth, portraitHeight, busy, onOpenDeck, onOpenGeneral, onFacet);
@@ -83,8 +83,8 @@ internal static class CollectionBook
                 }
             }
 
-            DrawClose(origin, size, ref open);
             Drag(origin, size);
+            DrawClose(origin, size, ref open);
         }
         finally
         {
@@ -368,18 +368,23 @@ internal static class CollectionBook
     private static void DrawClose(Vector2 origin, Vector2 size, ref bool open)
     {
         var draw = ImGui.GetWindowDrawList();
-        var scale = CardFace.UiScale;
-        var at = origin + new Vector2(size.X - 36f * scale, 16f * scale);
-        draw.AddText(at, Color(Gold), "×");
-        ImGui.SetCursorScreenPos(at - new Vector2(4f, 4f) * scale);
-        if (ImGui.InvisibleButton("##book-close", new Vector2(22f, 22f) * scale))
+        var scale = CardFace.ScreenScale;
+        var at = origin + new Vector2(size.X - 24f * scale, 20f * scale);
+        var hit = new Vector2(14f, 14f) * scale;
+        var hovered = ImGui.IsMouseHoveringRect(at - hit, at + hit);
+        const string mark = "×";
+        var text = ImGui.CalcTextSize(mark);
+        draw.AddText(at - text * 0.5f, Color(hovered ? Ink : Gold), mark);
+        ImGui.SetCursorScreenPos(at - hit);
+        if (ImGui.InvisibleButton("##book-close", hit * 2f))
             open = false;
     }
 
     private static void Drag(Vector2 origin, Vector2 size)
     {
+        var scale = CardFace.ScreenScale;
         ImGui.SetCursorScreenPos(origin);
-        ImGui.InvisibleButton("##book-drag", new Vector2(size.X - 48f * CardFace.UiScale, 28f * CardFace.UiScale));
+        ImGui.InvisibleButton("##book-drag", new Vector2(size.X - 48f * scale, 36f * scale));
         if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left))
             ImGui.SetWindowPos(ImGui.GetWindowPos() + ImGui.GetIO().MouseDelta);
     }
