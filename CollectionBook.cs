@@ -19,7 +19,7 @@ internal static class CollectionBook
     private static readonly Vector4 Ink = Rgb(0xF4, 0xEF, 0xE6);
     private static readonly Vector4 Mute = Rgb(0xBE, 0xAA, 0xBA);
     private static readonly Vector4 Pocket = Rgb(0x18, 0x13, 0x1E);
-    private const float PreviewScale = 0.42f;
+    private static float PreviewScale => 0.42f * CardFace.UiScale;
 
     private static string? openDeckId;
     private static bool wasOpen;
@@ -44,8 +44,9 @@ internal static class CollectionBook
             openDeckId = null;
         wasOpen = open;
 
-        ImGui.SetNextWindowSize(new Vector2(820f, 640f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSizeConstraints(new Vector2(700f, 500f), new Vector2(1100f, 860f));
+        var scale = CardFace.ScreenScale;
+        ImGui.SetNextWindowSize(new Vector2(820f, 640f) * scale, ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSizeConstraints(new Vector2(700f, 500f) * scale, new Vector2(1100f, 860f) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
         var visible = ImGui.Begin(
@@ -64,11 +65,14 @@ internal static class CollectionBook
             var origin = ImGui.GetWindowPos();
             var size = ImGui.GetWindowSize();
             DrawBook(origin, size);
+            ImGui.SetWindowFontScale(CardFace.ScreenFontBoost);
+            if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
+                CardFace.ApplyWheelZoom();
 
             using (fonts.Ui.Push())
             {
-                ImGui.SetCursorPos(new Vector2(28f, 22f));
-                ImGui.BeginChild("##book-page", new Vector2(size.X - 56f, size.Y - 44f), false, ImGuiWindowFlags.NoBackground);
+                ImGui.SetCursorPos(new Vector2(28f, 22f) * scale);
+                ImGui.BeginChild("##book-page", new Vector2(size.X - 56f * scale, size.Y - 44f * scale), false, ImGuiWindowFlags.NoBackground);
                 try
                 {
                     DrawSpread(fonts, seal, cards, faces, deck, profile, portrait, portraitWidth, portraitHeight, busy, onOpenDeck, onOpenGeneral, onFacet);
@@ -106,7 +110,7 @@ internal static class CollectionBook
         if (openDeckId != null)
         {
             DrawDeckPage(fonts, seal, cards, faces, deck, profile, portrait, portraitWidth, portraitHeight, busy, onOpenDeck, onOpenGeneral, onFacet);
-            ImGui.SetCursorPosY(ImGui.GetWindowSize().Y - 34f);
+            ImGui.SetCursorPosY(ImGui.GetWindowSize().Y - 34f * CardFace.UiScale);
             if (GoldButton("Back to gallery", true))
                 openDeckId = null;
             return;
@@ -127,11 +131,12 @@ internal static class CollectionBook
 
             var tileWidth = CardFace.Width * PreviewScale;
             var tileHeight = CardFace.Height * PreviewScale;
-            var columns = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tileWidth + 12f)));
+            var gap = 12f * CardFace.ScreenScale;
+            var columns = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tileWidth + gap)));
             for (var i = 0; i < cards.Count; i++)
             {
                 if (i % columns != 0)
-                    ImGui.SameLine(0f, 12f);
+                    ImGui.SameLine(0f, gap);
 
                 var id = cards[i].Id ?? "";
                 var name = string.IsNullOrWhiteSpace(cards[i].DisplayName) ? "Unknown" : cards[i].DisplayName;
@@ -196,16 +201,17 @@ internal static class CollectionBook
             return;
         }
 
-        ImGui.BeginChild("##deck", new Vector2(-1f, ImGui.GetContentRegionAvail().Y - 40f), false, ImGuiWindowFlags.NoBackground);
+        ImGui.BeginChild("##deck", new Vector2(-1f, ImGui.GetContentRegionAvail().Y - 40f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
         try
         {
             var tileWidth = CardFace.Width * PreviewScale;
             var tileHeight = CardFace.Height * PreviewScale;
-            var columns = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tileWidth + 12f)));
+            var gap = 12f * CardFace.ScreenScale;
+            var columns = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tileWidth + gap)));
             for (var i = 0; i < deck.Cards.Count; i++)
             {
                 if (i % columns != 0)
-                    ImGui.SameLine(0f, 12f);
+                    ImGui.SameLine(0f, gap);
 
                 var card = deck.Cards[i];
                 if (!DrawDeckPreview(fonts, seal, cardJson.Value, card, owner, art, artWidth, artHeight, new Vector2(tileWidth, tileHeight)))
@@ -362,17 +368,18 @@ internal static class CollectionBook
     private static void DrawClose(Vector2 origin, Vector2 size, ref bool open)
     {
         var draw = ImGui.GetWindowDrawList();
-        var at = origin + new Vector2(size.X - 36f, 16f);
+        var scale = CardFace.UiScale;
+        var at = origin + new Vector2(size.X - 36f * scale, 16f * scale);
         draw.AddText(at, Color(Gold), "×");
-        ImGui.SetCursorScreenPos(at - new Vector2(4f, 4f));
-        if (ImGui.InvisibleButton("##book-close", new Vector2(22f, 22f)))
+        ImGui.SetCursorScreenPos(at - new Vector2(4f, 4f) * scale);
+        if (ImGui.InvisibleButton("##book-close", new Vector2(22f, 22f) * scale))
             open = false;
     }
 
     private static void Drag(Vector2 origin, Vector2 size)
     {
         ImGui.SetCursorScreenPos(origin);
-        ImGui.InvisibleButton("##book-drag", new Vector2(size.X - 48f, 28f));
+        ImGui.InvisibleButton("##book-drag", new Vector2(size.X - 48f * CardFace.UiScale, 28f * CardFace.UiScale));
         if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left))
             ImGui.SetWindowPos(ImGui.GetWindowPos() + ImGui.GetIO().MouseDelta);
     }

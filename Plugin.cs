@@ -107,6 +107,7 @@ public sealed class Plugin : IDalamudPlugin
     private string? selectedId;
     private string? openCardId;
     private JsonElement? openCard;
+    private float savedZoom = 1f;
     private byte[]? portraitPixels;
     private int portraitWidth;
     private int portraitHeight;
@@ -127,6 +128,7 @@ public sealed class Plugin : IDalamudPlugin
         dexPath = Path.Combine(Interface.ConfigDirectory.FullName, "dex.json");
         LoadMaps();
         LoadDex();
+        savedZoom = CardFace.Zoom;
         token = TokenStore.Load();
         if (!api.AcceptsToken(token))
         {
@@ -221,6 +223,11 @@ public sealed class Plugin : IDalamudPlugin
                 _ = LoadGalleryAsync();
             if (cardOpen)
                 DrawCard();
+            if (MathF.Abs(CardFace.Zoom - savedZoom) > 0.001f)
+            {
+                savedZoom = CardFace.Zoom;
+                SaveDex();
+            }
             TickSync();
         }
         catch (Exception ex)
@@ -368,13 +375,13 @@ public sealed class Plugin : IDalamudPlugin
                 restoreCardPos = true;
             }
 
-            var width = CardFace.Width * pinch;
-            ImGui.SetNextWindowPos(new Vector2(flipAnchor.X + (CardFace.Width - width) * 0.5f, flipAnchor.Y), ImGuiCond.Always);
+            var width = CardFace.DrawWidth * pinch;
+            ImGui.SetNextWindowPos(new Vector2(flipAnchor.X + (CardFace.DrawWidth - width) * 0.5f, flipAnchor.Y), ImGuiCond.Always);
             ImGui.SetNextWindowSize(WindowSize(width), ImGuiCond.Always);
         }
         else
         {
-            ImGui.SetNextWindowSize(WindowSize(CardFace.Width), ImGuiCond.Always);
+            ImGui.SetNextWindowSize(WindowSize(CardFace.DrawWidth), ImGuiCond.Always);
         }
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
@@ -388,6 +395,10 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.End();
             return;
         }
+
+        ImGui.SetWindowFontScale(CardFace.FontBoost);
+        if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
+            CardFace.ApplyWheelZoom();
 
         if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
             && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
@@ -419,7 +430,8 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!flipping)
             cardPos = ImGui.GetWindowPos();
-        var faceWidth = CardFace.Width * pinch;
+        var ui = CardFace.UiScale;
+        var faceWidth = CardFace.DrawWidth * pinch;
         var visual = VisualOrigin(cardPos);
         UpdateTilt(delta, faceWidth, visual, flipping);
 
@@ -429,14 +441,14 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.SetCursorScreenPos(visual);
         var alt = viewingAlt >= 0 && viewingAlt < alts.Count ? alts[viewingAlt] : null;
         if (cardBack)
-            CardFace.DrawBack(card.Value, fonts, tilt, pinch, !connectionsOpen && !altsOpen);
+            CardFace.DrawBack(card.Value, fonts, tilt, pinch * ui, !connectionsOpen && !altsOpen, ui);
         else
         {
             CardFace.DrawFront(
                 ImGui.GetWindowDrawList(),
                 visual,
-                pinch,
-                1f,
+                pinch * ui,
+                ui,
                 tilt,
                 card.Value,
                 alt?.Texture ?? portrait,
@@ -446,14 +458,14 @@ public sealed class Plugin : IDalamudPlugin
                 fonts,
                 alt?.Name,
                 BoundFooter());
-            ImGui.Dummy(new Vector2(faceWidth, CardFace.Height));
+            ImGui.Dummy(new Vector2(faceWidth, CardFace.DrawHeight));
         }
 
             CardFace.DrawEffects(
             ImGui.GetWindowDrawList(),
             visual,
             faceWidth,
-            CardFace.Height,
+            CardFace.DrawHeight,
             tilt,
             (float)ImGui.GetTime(),
             cardHover,
@@ -516,9 +528,9 @@ public sealed class Plugin : IDalamudPlugin
     private void UpdateTilt(float delta, float width, Vector2 visual, bool flippingNow)
     {
         var mouse = ImGui.GetMousePos();
-        var restVisual = cardPos + new Vector2(CardFace.EdgePad, CardFace.EdgePad + CardFace.LiftRoom);
+        var restVisual = cardPos + new Vector2(CardFace.DrawPad, CardFace.DrawPad + CardFace.DrawLift);
         var hoverLocal = mouse - restVisual;
-        cardHover = hoverLocal.X >= 0f && hoverLocal.Y >= 0f && hoverLocal.X <= width && hoverLocal.Y <= CardFace.Height;
+        cardHover = hoverLocal.X >= 0f && hoverLocal.Y >= 0f && hoverLocal.X <= width && hoverLocal.Y <= CardFace.DrawHeight;
         var local = mouse - visual;
         var velocity = Vector2.Zero;
         if (hasPreviousWindowPos && delta > 0f)
@@ -543,7 +555,7 @@ public sealed class Plugin : IDalamudPlugin
         else if (cardHover)
             target = new Vector2(
                 Math.Clamp((local.X / Math.Max(width, 1f) * 2f - 1f) * 0.38f, -0.38f, 0.38f),
-                Math.Clamp((local.Y / CardFace.Height * 2f - 1f) * 0.28f, -0.28f, 0.28f));
+                Math.Clamp((local.Y / CardFace.DrawHeight * 2f - 1f) * 0.28f, -0.28f, 0.28f));
         else
         {
             var time = (float)ImGui.GetTime();
@@ -555,24 +567,24 @@ public sealed class Plugin : IDalamudPlugin
         var blend = 1f - MathF.Exp(-delta * (cardHover ? 10f : 4.5f));
         tilt = Vector2.Lerp(tilt, target, blend);
 
-        var liftTarget = cardHover && !flippingNow ? CardFace.LiftRoom : 0f;
+        var liftTarget = cardHover && !flippingNow ? CardFace.DrawLift : 0f;
         var liftBlend = 1f - MathF.Exp(-delta * 9f);
         hoverLift = hoverLift + (liftTarget - hoverLift) * liftBlend;
     }
 
     private static Vector2 WindowPosFor(Vector2 visualTopLeft)
     {
-        return visualTopLeft - new Vector2(CardFace.EdgePad, CardFace.EdgePad + CardFace.LiftRoom);
+        return visualTopLeft - new Vector2(CardFace.DrawPad, CardFace.DrawPad + CardFace.DrawLift);
     }
 
     private Vector2 VisualOrigin(Vector2 windowPos)
     {
-        return windowPos + new Vector2(CardFace.EdgePad, CardFace.EdgePad + CardFace.LiftRoom - hoverLift);
+        return windowPos + new Vector2(CardFace.DrawPad, CardFace.DrawPad + CardFace.DrawLift - hoverLift);
     }
 
     private static Vector2 WindowSize(float faceWidth)
     {
-        return new Vector2(faceWidth + CardFace.EdgePad * 2f, CardFace.Height + CardFace.LiftRoom + CardFace.EdgePad * 2f);
+        return new Vector2(faceWidth + CardFace.DrawPad * 2f, CardFace.DrawHeight + CardFace.DrawLift + CardFace.DrawPad * 2f);
     }
 
     private static float EaseOutBack(float t)
@@ -599,9 +611,10 @@ public sealed class Plugin : IDalamudPlugin
         var along = Math.Clamp(eased, 0f, 1f);
 
         var from = CurrentOpenFrom();
-        var start = from - new Vector2(CardFace.Width, CardFace.Height) * 0.06f;
+        var ui = CardFace.UiScale;
+        var start = from - new Vector2(CardFace.DrawWidth, CardFace.DrawHeight) * 0.06f;
         var pos = Vector2.Lerp(start, restPos, eased);
-        pos.Y -= MathF.Sin(along * MathF.PI) * 22f;
+        pos.Y -= MathF.Sin(along * MathF.PI) * 22f * ui;
 
         if (openFacetId != null)
         {
@@ -621,13 +634,13 @@ public sealed class Plugin : IDalamudPlugin
                 DeckCard.DrawFront(
                     ImGui.GetForegroundDrawList(),
                     pos,
-                    scale,
+                    scale * ui,
                     DeckCard.FromDeck(facet, deckOwner),
                     art,
                     artWidth,
                     artHeight,
                     fonts,
-                    scale);
+                    scale * ui);
             }
         }
         else
@@ -635,8 +648,8 @@ public sealed class Plugin : IDalamudPlugin
             CardFace.DrawFront(
                 ImGui.GetForegroundDrawList(),
                 pos,
-                scale,
-                scale,
+                scale * ui,
+                scale * ui,
                 Vector2.Zero,
                 card.Value,
                 portrait,
@@ -649,8 +662,8 @@ public sealed class Plugin : IDalamudPlugin
         CardFace.DrawEffects(
             ImGui.GetForegroundDrawList(),
             pos,
-            CardFace.Width * scale,
-            CardFace.Height * scale,
+            CardFace.DrawWidth * scale,
+            CardFace.DrawHeight * scale,
             Vector2.Zero,
             (float)ImGui.GetTime(),
             true,
@@ -705,7 +718,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         var view = ImGui.GetMainViewport();
-        restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
+        restPos = view.Pos + (view.Size - new Vector2(CardFace.DrawWidth, CardFace.DrawHeight)) * 0.5f;
         opening = true;
         openTime = 0f;
         openFacetId = null;
@@ -1963,7 +1976,7 @@ public sealed class Plugin : IDalamudPlugin
         openObjectId = 0;
         var view = ImGui.GetMainViewport();
         openFrom = view.Pos + view.Size * 0.5f;
-        restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
+        restPos = view.Pos + (view.Size - new Vector2(CardFace.DrawWidth, CardFace.DrawHeight)) * 0.5f;
         CardFace.ResetBack();
         _ = RefreshCachedCardAsync(deckId);
     }
@@ -1981,7 +1994,9 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!flipping)
             cardPos = ImGui.GetWindowPos();
-        var faceWidth = CardFace.Width * (flipping ? Math.Max(0.04f, FlipPinch()) : 1f);
+        var ui = CardFace.UiScale;
+        var pinch = flipping ? Math.Max(0.04f, FlipPinch()) : 1f;
+        var faceWidth = CardFace.DrawWidth * pinch;
         var visual = VisualOrigin(cardPos);
         UpdateTilt(ImGui.GetIO().DeltaTime, faceWidth, visual, flipping);
         if (!flipping)
@@ -1999,7 +2014,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         if (cardBack)
-            DeckCard.DrawBack(ImGui.GetWindowDrawList(), visual, faceWidth / CardFace.Width, seal, fonts, 1f, tilt);
+            DeckCard.DrawBack(ImGui.GetWindowDrawList(), visual, faceWidth / CardFace.Width, seal, fonts, ui, tilt);
         else
         {
             DeckCard.DrawFront(
@@ -2011,16 +2026,16 @@ public sealed class Plugin : IDalamudPlugin
                 artWidth,
                 artHeight,
                 fonts,
-                1f,
+                ui,
                 tilt);
         }
 
-        ImGui.Dummy(new Vector2(faceWidth, CardFace.Height));
+        ImGui.Dummy(new Vector2(faceWidth, CardFace.DrawHeight));
         CardFace.DrawEffects(
             ImGui.GetWindowDrawList(),
             visual,
             faceWidth,
-            CardFace.Height,
+            CardFace.DrawHeight,
             tilt,
             (float)ImGui.GetTime(),
             cardHover,
@@ -2201,7 +2216,7 @@ public sealed class Plugin : IDalamudPlugin
     private void DrawCardLinks(Vector2 visual, Vector2 tilt)
     {
         var rows = maps.Where(entry => entry.CardId == openCardId).ToArray();
-        ImGui.SetCursorScreenPos(CardFace.OnCard(visual, CardFace.Width, tilt, 22f, 84f));
+        ImGui.SetCursorScreenPos(CardFace.OnCard(visual, CardFace.DrawWidth, tilt, 22f, 84f));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.23f, 0.18f, 0.27f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
@@ -2209,7 +2224,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
         using (fonts.Ui.Push())
         {
-            ImGui.BeginChild("##card-links", new Vector2(CardFace.Width - 44f, CardFace.Height - 168f), false, ImGuiWindowFlags.NoBackground);
+            ImGui.BeginChild("##card-links", new Vector2(CardFace.DrawWidth - 44f * CardFace.UiScale, CardFace.DrawHeight - 168f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
             try
             {
                 ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
@@ -2251,15 +2266,16 @@ public sealed class Plugin : IDalamudPlugin
     private void DrawCardSteps(Vector2 visual, Vector2 tilt)
     {
         var draw = ImGui.GetWindowDrawList();
-        var left = CardFace.OnCard(visual, CardFace.Width, tilt, 8f, CardFace.Height * 0.42f);
-        var right = CardFace.OnCard(visual, CardFace.Width, tilt, CardFace.Width - 28f, CardFace.Height * 0.42f);
+        var ui = CardFace.UiScale;
+        var left = CardFace.OnCard(visual, CardFace.DrawWidth, tilt, 8f, CardFace.Height * 0.42f);
+        var right = CardFace.OnCard(visual, CardFace.DrawWidth, tilt, CardFace.Width - 28f, CardFace.Height * 0.42f);
         draw.AddText(left, 0xFFF2C888, "‹");
         draw.AddText(right, 0xFFF2C888, "›");
-        ImGui.SetCursorScreenPos(left - new Vector2(4f, 6f));
-        if (ImGui.InvisibleButton("##prev-card", new Vector2(22f, 28f)))
+        ImGui.SetCursorScreenPos(left - new Vector2(4f, 6f) * ui);
+        if (ImGui.InvisibleButton("##prev-card", new Vector2(22f, 28f) * ui))
             StepCard(-1);
-        ImGui.SetCursorScreenPos(right - new Vector2(4f, 6f));
-        if (ImGui.InvisibleButton("##next-card", new Vector2(22f, 28f)))
+        ImGui.SetCursorScreenPos(right - new Vector2(4f, 6f) * ui);
+        if (ImGui.InvisibleButton("##next-card", new Vector2(22f, 28f) * ui))
             StepCard(1);
     }
 
@@ -2331,6 +2347,8 @@ public sealed class Plugin : IDalamudPlugin
             foreach (var id in saved.Collected ?? [])
                 if (!string.IsNullOrWhiteSpace(id))
                     seen.Add(id);
+            if (saved.Zoom > 0f)
+                CardFace.Zoom = Math.Clamp(saved.Zoom, 0.55f, 2.4f);
         }
         catch (Exception ex)
         {
@@ -2343,7 +2361,7 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(dexPath)!);
-            File.WriteAllText(dexPath, JsonSerializer.Serialize(new DexState(favorites.ToArray(), seen.ToArray())));
+            File.WriteAllText(dexPath, JsonSerializer.Serialize(new DexState(favorites.ToArray(), seen.ToArray(), Zoom: CardFace.Zoom)));
         }
         catch (Exception ex)
         {
@@ -2353,7 +2371,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void DrawCardAlts(Vector2 visual, Vector2 tilt)
     {
-        ImGui.SetCursorScreenPos(CardFace.OnCard(visual, CardFace.Width, tilt, 22f, 84f));
+        ImGui.SetCursorScreenPos(CardFace.OnCard(visual, CardFace.DrawWidth, tilt, 22f, 84f));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.23f, 0.18f, 0.27f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
@@ -2361,7 +2379,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
         using (fonts.Ui.Push())
         {
-            ImGui.BeginChild("##card-alts", new Vector2(CardFace.Width - 44f, CardFace.Height - 168f), false, ImGuiWindowFlags.NoBackground);
+            ImGui.BeginChild("##card-alts", new Vector2(CardFace.DrawWidth - 44f * CardFace.UiScale, CardFace.DrawHeight - 168f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
             try
             {
                 ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
@@ -2382,7 +2400,7 @@ public sealed class Plugin : IDalamudPlugin
                     var alt = alts[i];
                     if (alt.Texture != null)
                     {
-                        ImGui.Image(alt.Texture.Handle, new Vector2(42f, 42f));
+                        ImGui.Image(alt.Texture.Handle, new Vector2(42f, 42f) * CardFace.UiScale);
                         ImGui.SameLine();
                     }
 
@@ -2704,7 +2722,7 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private sealed record DexState(string[] Favorites, string[] Seen, string[]? Collected = null);
+    private sealed record DexState(string[] Favorites, string[] Seen, string[]? Collected = null, float Zoom = 1f);
 
     internal sealed class GalleryFace
     {

@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text.Json;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Interface.Utility;
 
 namespace PetoDex;
 
@@ -13,6 +14,60 @@ internal static class CardFace
     public const float Height = 540f;
     public const float LiftRoom = 16f;
     public const float EdgePad = 44f;
+
+    public static float Zoom { get; set; } = 1f;
+
+    public static float ScreenScale
+    {
+        get
+        {
+            var global = ImGuiHelpers.GlobalScale;
+            if (global < 0.75f)
+                global = 1f;
+
+            var view = ImGui.GetMainViewport().Size;
+            var byScreen = view.Y > 1f ? view.Y / 1080f : 1f;
+            var wanted = MathF.Max(global, byScreen);
+            var fit = view.Y > 1f
+                ? MathF.Max(1f, (view.Y - 48f) / (Height + LiftRoom + EdgePad * 2f))
+                : wanted;
+            return Math.Clamp(MathF.Min(wanted, fit), 1f, 2.5f);
+        }
+    }
+
+    public static float UiScale
+    {
+        get
+        {
+            var view = ImGui.GetMainViewport().Size;
+            var fit = view.Y > 1f
+                ? MathF.Max(0.55f, (view.Y - 48f) / (Height + LiftRoom + EdgePad * 2f))
+                : 3.2f;
+            return Math.Clamp(ScreenScale * Math.Clamp(Zoom, 0.55f, 2.4f), 0.55f, MathF.Min(fit, 3.2f));
+        }
+    }
+
+    public static float FontBoost => UiScale / MathF.Max(ImGuiHelpers.GlobalScale, 0.01f);
+    public static float ScreenFontBoost => ScreenScale / MathF.Max(ImGuiHelpers.GlobalScale, 0.01f);
+    public static float DrawWidth => Width * UiScale;
+    public static float DrawHeight => Height * UiScale;
+    public static float DrawPad => EdgePad * UiScale;
+    public static float DrawLift => LiftRoom * UiScale;
+
+    public static bool ApplyWheelZoom()
+    {
+        var io = ImGui.GetIO();
+        if (!io.KeyCtrl || io.MouseWheel == 0f)
+            return false;
+
+        var next = Math.Clamp(Zoom * MathF.Pow(1.12f, io.MouseWheel), 0.55f, 2.4f);
+        io.MouseWheel = 0f;
+        if (MathF.Abs(next - Zoom) < 0.001f)
+            return false;
+
+        Zoom = next;
+        return true;
+    }
 
     private static readonly Vector4 Ink = Rgb(0xF4, 0xEF, 0xE6);
     private static readonly Vector4 InkSoft = Rgb(0xD8, 0xD0, 0xC6);
@@ -56,8 +111,8 @@ internal static class CardFace
         string? shownName = null,
         string? footer = null)
     {
-        scaleX = Math.Clamp(scaleX, 0.04f, 1.2f);
-        scaleY = Math.Clamp(scaleY, 0.04f, 1.2f);
+        scaleX = Math.Clamp(scaleX, 0.04f, 3.2f);
+        scaleY = Math.Clamp(scaleY, 0.04f, 3.2f);
         var width = Width * scaleX;
         var height = Height * scaleY;
         var plane = new Plane(origin, width, height, tilt);
@@ -173,7 +228,7 @@ internal static class CardFace
         float scale = 1f,
         bool preview = false)
     {
-        scale = Math.Clamp(scale, 0.04f, 1.2f);
+        scale = Math.Clamp(scale, 0.04f, 3.2f);
         var width = Width * scale;
         var height = Height * scale;
         var plane = new Plane(origin, width, height, tilt);
@@ -208,7 +263,7 @@ internal static class CardFace
         {
             var mouse = ImGui.GetMousePos();
             var over = mouse.X >= origin.X && mouse.Y >= origin.Y && mouse.X <= origin.X + width && mouse.Y <= origin.Y + height;
-            if (over)
+            if (over && !ImGui.GetIO().KeyCtrl)
                 facetScroll -= ImGui.GetIO().MouseWheel * 28f;
 
             var content = lines.Count * lineStep;
@@ -241,38 +296,42 @@ internal static class CardFace
         draw.PopClipRect();
     }
 
-    public static void DrawBack(JsonElement card, CardFonts fonts, Vector2 tilt, float scaleX = 1f, bool showRecord = true)
+    public static void DrawBack(JsonElement card, CardFonts fonts, Vector2 tilt, float scaleX = 1f, bool showRecord = true, float scaleY = -1f)
     {
+        scaleX = Math.Clamp(scaleX, 0.04f, 3.2f);
+        scaleY = scaleY < 0f ? 1f : Math.Clamp(scaleY, 0.04f, 3.2f);
         var origin = ImGui.GetCursorScreenPos();
         var draw = ImGui.GetWindowDrawList();
         var width = Width * scaleX;
-        var plane = new Plane(origin, width, Height, tilt);
-        DrawChrome(draw, plane, card, Math.Min(scaleX, 1f));
+        var height = Height * scaleY;
+        var plane = new Plane(origin, width, height, tilt);
+        DrawChrome(draw, plane, card, Math.Min(scaleX, scaleY));
 
-        if (scaleX < 0.38f)
+        if (scaleX < 0.38f * scaleY)
         {
-            ImGui.Dummy(new Vector2(width, Height));
+            ImGui.Dummy(new Vector2(width, height));
             return;
         }
 
-        DrawOnPlane(draw, plane, fonts.Body, 13f, "✦  Character record  ✦", new Vector2(width * 0.5f, 22f), Label);
-        DrawOnPlane(draw, plane, fonts.Name, 26f, FaceName(card), new Vector2(width * 0.5f, 42f), Ink);
+        DrawOnPlane(draw, plane, fonts.Body, 13f * scaleY, "✦  Character record  ✦", new Vector2(width * 0.5f, 22f * scaleY), Label);
+        DrawOnPlane(draw, plane, fonts.Name, 26f * scaleY, FaceName(card), new Vector2(width * 0.5f, 42f * scaleY), Ink);
 
-        if (scaleX < 0.98f || !showRecord)
+        if (scaleX < 0.98f * scaleY || !showRecord)
         {
-            ImGui.Dummy(new Vector2(width, Height));
+            ImGui.Dummy(new Vector2(width, height));
             return;
         }
 
-        DrawRecord(draw, plane, card, fonts);
+        DrawRecord(draw, plane, card, fonts, scaleY);
         ImGui.SetCursorScreenPos(origin);
-        ImGui.Dummy(new Vector2(Width, Height));
+        ImGui.Dummy(new Vector2(width, height));
     }
 
     public static void DrawEffects(ImDrawListPtr draw, Vector2 origin, float width, float height, Vector2 tilt, float time, bool hover, float burst)
     {
         var plane = new Plane(origin, width, height, tilt);
-        draw.PushClipRect(origin - new Vector2(EdgePad), origin + new Vector2(width, height) + new Vector2(EdgePad), true);
+        var pad = EdgePad * Math.Max(width / Width, 0.2f);
+        draw.PushClipRect(origin - new Vector2(pad), origin + new Vector2(width, height) + new Vector2(pad), true);
 
         var shineCenter = tilt.X * 0.5f + 0.5f;
         var glow = hover ? 1f : 0.55f;
@@ -348,27 +407,32 @@ internal static class CardFace
 
     public static void DrawShadow(ImDrawListPtr draw, Vector2 origin, Vector2 tilt, float lift)
     {
-        var plane = new Plane(origin, Width, Height, tilt);
-        var drop = new Vector2(-tilt.X * 10f, 8f + lift * 0.7f);
+        var width = DrawWidth;
+        var height = DrawHeight;
+        var scale = UiScale;
+        var plane = new Plane(origin, width, height, tilt);
+        var drop = new Vector2(-tilt.X * 10f, 8f + lift * 0.7f) * scale;
         for (var i = 3; i >= 1; i--)
         {
-            var shift = drop + new Vector2(0f, 5f * i);
+            var shift = drop + new Vector2(0f, 5f * i * scale);
             Quad(
                 draw,
                 plane.Project(0f, 0f) + shift,
-                plane.Project(Width, 0f) + shift,
-                plane.Project(Width, Height) + shift,
-                plane.Project(0f, Height) + shift,
+                plane.Project(width, 0f) + shift,
+                plane.Project(width, height) + shift,
+                plane.Project(0f, height) + shift,
                 Color(new Vector4(0f, 0f, 0f, 0.05f + i * 0.035f)));
         }
     }
 
     public static bool DrawTurn(Vector2 origin, float width, bool back, Vector2 tilt)
     {
-        var plane = new Plane(origin, width, Height, tilt);
-        var corner = plane.Project(width, Height);
+        var scale = width / Width;
+        var height = Height * scale;
+        var plane = new Plane(origin, width, height, tilt);
+        var corner = plane.Project(width, height);
         var draw = ImGui.GetWindowDrawList();
-        const float radius = 58f;
+        var radius = 58f * scale;
         draw.PathClear();
         draw.PathArcTo(corner, radius, MathF.PI, MathF.PI * 1.5f, 18);
         draw.PathLineTo(corner);
@@ -376,7 +440,7 @@ internal static class CardFace
 
         var label = back ? "Front" : "Flip";
         var textSize = ImGui.CalcTextSize(label);
-        draw.AddText(new Vector2(corner.X - textSize.X - 10f, corner.Y - textSize.Y - 8f), Color(TurnInk), label);
+        draw.AddText(new Vector2(corner.X - textSize.X - 10f * scale, corner.Y - textSize.Y - 8f * scale), Color(TurnInk), label);
 
         ImGui.SetCursorScreenPos(new Vector2(corner.X - radius, corner.Y - radius));
         return ImGui.InvisibleButton("##flip", new Vector2(radius, radius));
@@ -385,9 +449,10 @@ internal static class CardFace
     public static bool DrawAlts(Vector2 origin, int count, bool open, Vector2 tilt)
     {
         var draw = ImGui.GetWindowDrawList();
-        var plane = new Plane(origin, Width, Height, tilt);
-        var center = plane.Project(Width - 30f, 30f);
-        const float radius = 15f;
+        var scale = UiScale;
+        var plane = new Plane(origin, DrawWidth, DrawHeight, tilt);
+        var center = plane.Project(DrawWidth - 30f * scale, 30f * scale);
+        var radius = 15f * scale;
         ImGui.SetCursorScreenPos(center - new Vector2(radius, radius));
         var clicked = ImGui.InvisibleButton("##alts", new Vector2(radius * 2f, radius * 2f));
         var hovered = ImGui.IsItemHovered();
@@ -404,9 +469,10 @@ internal static class CardFace
     public static bool DrawLinks(Vector2 origin, bool open, Vector2 tilt)
     {
         var draw = ImGui.GetWindowDrawList();
-        var plane = new Plane(origin, Width, Height, tilt);
-        var center = plane.Project(30f, Height - 30f);
-        const float radius = 15f;
+        var scale = UiScale;
+        var plane = new Plane(origin, DrawWidth, DrawHeight, tilt);
+        var center = plane.Project(30f * scale, DrawHeight - 30f * scale);
+        var radius = 15f * scale;
         ImGui.SetCursorScreenPos(center - new Vector2(radius, radius));
         var clicked = ImGui.InvisibleButton("##links", new Vector2(radius * 2f, radius * 2f));
         var hovered = ImGui.IsItemHovered();
@@ -421,16 +487,19 @@ internal static class CardFace
     public static bool DrawClose(Vector2 origin, Vector2 tilt)
     {
         var draw = ImGui.GetWindowDrawList();
-        var plane = new Plane(origin, Width, Height, tilt);
-        var at = plane.Project(14f, 12f);
+        var scale = UiScale;
+        var plane = new Plane(origin, DrawWidth, DrawHeight, tilt);
+        var at = plane.Project(14f * scale, 12f * scale);
         draw.AddText(at, Color(InkSoft), "×");
-        ImGui.SetCursorScreenPos(plane.Project(8f, 8f));
-        return ImGui.InvisibleButton("##close", new Vector2(22f, 22f));
+        ImGui.SetCursorScreenPos(plane.Project(8f * scale, 8f * scale));
+        return ImGui.InvisibleButton("##close", new Vector2(22f * scale, 22f * scale));
     }
 
     public static Vector2 OnCard(Vector2 origin, float width, Vector2 tilt, float x, float y)
     {
-        return new Plane(origin, width, Height, tilt).Project(x, y);
+        var scale = width / Width;
+        var height = Height * scale;
+        return new Plane(origin, width, height, tilt).Project(x * scale, y * scale);
     }
 
     public static IEnumerable<(string Label, string Value)> Details(JsonElement card)
@@ -777,39 +846,39 @@ internal static class CardFace
     private static float recordScroll;
     private static float facetScroll;
 
-    private static void DrawRecord(ImDrawListPtr draw, Plane plane, JsonElement card, CardFonts fonts)
+    private static void DrawRecord(ImDrawListPtr draw, Plane plane, JsonElement card, CardFonts fonts, float scale)
     {
-        const float viewTop = 86f;
-        const float viewBottom = Height - 72f;
-        const float left = 28f;
-        var wrapWidth = plane.Width - 56f;
+        var viewTop = 86f * scale;
+        var viewBottom = plane.Height - 72f * scale;
+        var left = 28f * scale;
+        var wrapWidth = plane.Width - 56f * scale;
         var mouse = ImGui.GetMousePos();
         var over = mouse.X >= plane.Origin.X && mouse.Y >= plane.Origin.Y
             && mouse.X <= plane.Origin.X + plane.Width
             && mouse.Y <= plane.Origin.Y + plane.Height;
-        if (over)
-            recordScroll -= ImGui.GetIO().MouseWheel * 36f;
+        if (over && !ImGui.GetIO().KeyCtrl)
+            recordScroll -= ImGui.GetIO().MouseWheel * 36f * scale;
 
         var blocks = new List<(string Label, List<string> Lines, bool Soft)>();
         foreach (var detail in Details(card))
-            blocks.Add((detail.Label, WrapLines(fonts.Body, 15f, detail.Value, wrapWidth), false));
+            blocks.Add((detail.Label, WrapLines(fonts.Body, 15f * scale, detail.Value, wrapWidth), false));
         if (blocks.Count == 0)
-            blocks.Add(("", WrapLines(fonts.Body, 15f, "This story is still being written.", wrapWidth), true));
+            blocks.Add(("", WrapLines(fonts.Body, 15f * scale, "This story is still being written.", wrapWidth), true));
 
         var content = 0f;
         foreach (var block in blocks)
-            content += (block.Label.Length > 0 ? 18f : 0f) + block.Lines.Count * 18f + 10f;
+            content += (block.Label.Length > 0 ? 18f * scale : 0f) + block.Lines.Count * 18f * scale + 10f * scale;
 
         var view = viewBottom - viewTop;
         recordScroll = Math.Clamp(recordScroll, 0f, Math.Max(0f, content - view));
 
-        var clipMin = plane.Project(16f, viewTop);
+        var clipMin = plane.Project(16f * scale, viewTop);
         var clipMax = clipMin;
         foreach (var corner in new[]
         {
-            plane.Project(plane.Width - 16f, viewTop),
-            plane.Project(plane.Width - 16f, viewBottom),
-            plane.Project(16f, viewBottom),
+            plane.Project(plane.Width - 16f * scale, viewTop),
+            plane.Project(plane.Width - 16f * scale, viewBottom),
+            plane.Project(16f * scale, viewBottom),
         })
         {
             clipMin = Vector2.Min(clipMin, corner);
@@ -822,19 +891,19 @@ internal static class CardFace
         {
             if (block.Label.Length > 0)
             {
-                if (y + 16f >= viewTop && y <= viewBottom)
-                    DrawOnPlaneLeft(draw, plane, fonts.Body, 13f, block.Label, new Vector2(left, y), Label);
-                y += 18f;
+                if (y + 16f * scale >= viewTop && y <= viewBottom)
+                    DrawOnPlaneLeft(draw, plane, fonts.Body, 13f * scale, block.Label, new Vector2(left, y), Label);
+                y += 18f * scale;
             }
 
             foreach (var line in block.Lines)
             {
-                if (y + 16f >= viewTop && y <= viewBottom)
-                    DrawOnPlaneLeft(draw, plane, fonts.Body, 15f, line, new Vector2(left, y), block.Soft ? InkSoft : Ink);
-                y += 18f;
+                if (y + 16f * scale >= viewTop && y <= viewBottom)
+                    DrawOnPlaneLeft(draw, plane, fonts.Body, 15f * scale, line, new Vector2(left, y), block.Soft ? InkSoft : Ink);
+                y += 18f * scale;
             }
 
-            y += 10f;
+            y += 10f * scale;
         }
 
         draw.PopClipRect();

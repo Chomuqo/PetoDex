@@ -134,8 +134,8 @@ internal static class DeckCard
         float scaleY = -1f,
         Vector2 tilt = default)
     {
-        scale = Math.Clamp(scale, 0.04f, 1.2f);
-        scaleY = scaleY < 0f ? scale : Math.Clamp(scaleY, 0.04f, 1.2f);
+        scale = Math.Clamp(scale, 0.04f, 3.2f);
+        scaleY = scaleY < 0f ? scale : Math.Clamp(scaleY, 0.04f, 3.2f);
         var faceScale = Math.Min(scale, scaleY);
         var width = Width * scale;
         var height = Height * scaleY;
@@ -206,8 +206,8 @@ internal static class DeckCard
         float scaleY = -1f,
         Vector2 tilt = default)
     {
-        scale = Math.Clamp(scale, 0.04f, 1.2f);
-        scaleY = scaleY < 0f ? scale : Math.Clamp(scaleY, 0.04f, 1.2f);
+        scale = Math.Clamp(scale, 0.04f, 3.2f);
+        scaleY = scaleY < 0f ? scale : Math.Clamp(scaleY, 0.04f, 3.2f);
         var faceScale = Math.Min(scale, scaleY);
         var width = Width * scale;
         var height = Height * scaleY;
