@@ -48,7 +48,9 @@ internal sealed class DuelMove
 
     private static int Number(JsonElement item, string field, int fallback = 0)
     {
-        return item.TryGetProperty(field, out var value) && value.TryGetInt32(out var number) ? number : fallback;
+        return item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)
+            ? number
+            : fallback;
     }
 
     private static string Text(JsonElement item, string field)

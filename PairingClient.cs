@@ -122,13 +122,13 @@ internal sealed class PairingClient : IDisposable
 
         return new DuelTable(
             doc.TryGetProperty("paired", out var paired) && paired.ValueKind == JsonValueKind.True,
-            doc.TryGetProperty("seat", out var seat) && seat.TryGetInt32(out var seatValue) ? seatValue : 0,
+            Number(doc, "seat"),
             Text(doc, "status"),
             doc.TryGetProperty("incoming", out var incoming) && incoming.ValueKind == JsonValueKind.True,
             doc.TryGetProperty("waiting", out var waiting) && waiting.ValueKind == JsonValueKind.True,
             Text(doc, "hostDeck"),
             Text(doc, "guestDeck"),
-            doc.TryGetProperty("seed", out var seed) && seed.TryGetInt32(out var seedValue) ? seedValue : 0,
+            Number(doc, "seed"),
             actions);
     }
 
@@ -157,6 +157,13 @@ internal sealed class PairingClient : IDisposable
         return doc.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()?.Trim() ?? ""
             : "";
+    }
+
+    private static int Number(JsonElement doc, string field)
+    {
+        return doc.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)
+            ? number
+            : 0;
     }
 
     private static string Error(JsonElement doc, string fallback)

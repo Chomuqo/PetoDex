@@ -489,10 +489,20 @@ internal static class CardFace
         var draw = ImGui.GetWindowDrawList();
         var scale = UiScale;
         var plane = new Plane(origin, DrawWidth, DrawHeight, tilt);
-        var at = plane.Project(14f * scale, 12f * scale);
-        draw.AddText(at, Color(InkSoft), "×");
-        ImGui.SetCursorScreenPos(plane.Project(8f * scale, 8f * scale));
-        return ImGui.InvisibleButton("##close", new Vector2(22f * scale, 22f * scale));
+        var hit = new Vector2(22f * scale, 22f * scale);
+        var corner = plane.Project(8f * scale, 8f * scale);
+        var center = corner + hit * 0.5f;
+        DrawCloseMark(draw, center, 9f * scale, Color(InkSoft));
+        ImGui.SetCursorScreenPos(corner);
+        return ImGui.InvisibleButton("##close", hit);
+    }
+
+    public static void DrawCloseMark(ImDrawListPtr draw, Vector2 center, float size, uint color)
+    {
+        var arm = size * 0.5f;
+        var thickness = MathF.Max(1.5f, size * 0.18f);
+        draw.AddLine(center + new Vector2(-arm, -arm), center + new Vector2(arm, arm), color, thickness);
+        draw.AddLine(center + new Vector2(arm, -arm), center + new Vector2(-arm, arm), color, thickness);
     }
 
     public static Vector2 OnCard(Vector2 origin, float width, Vector2 tilt, float x, float y)

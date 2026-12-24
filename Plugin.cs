@@ -2984,8 +2984,9 @@ public sealed class Plugin : IDalamudPlugin
             var table = await pairing.DuelStateAsync(session, lifetime.Token);
             await OnFramework(() => ApplyDuelTable(table));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            Log.Warning("PetoDex could not read the duel. {Kind}.", ex.GetType().Name);
             await OnFramework(() => duelWire.Notice = "Could not reach the duel.");
         }
         finally
@@ -3003,6 +3004,8 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         duelWire.Partner = pairPartner;
+        if (duelWire.Notice == "Could not reach the duel.")
+            duelWire.Notice = "";
         if (table.Status == "active")
             duelWire.Start(table);
         else

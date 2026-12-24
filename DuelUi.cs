@@ -109,28 +109,27 @@ internal sealed class DuelUi
         DrawChassis(origin, size, fonts, seal);
         using (fonts.Ui.Push())
         {
+            ImGui.SetWindowFontScale(CardFace.ScreenFontBoost);
             ImGui.SetCursorPos(new Vector2(22f, 78f) * screen);
             ImGui.BeginChild("##duel-body", new Vector2(size.X - 44f * screen, size.Y - 100f * screen), false, ImGuiWindowFlags.NoBackground);
             try
             {
-                var avail = ImGui.GetContentRegionAvail();
-                uiScale = Math.Clamp(MathF.Min(avail.X / 1100f, avail.Y / 760f), 1f, 2.2f);
-                ImGui.SetWindowFontScale(uiScale);
+                uiScale = screen;
                 MeasureScale();
                 if (match == null)
                     DrawLobby();
                 else
                     DrawMatch(fonts, seal);
-                ImGui.SetWindowFontScale(1f);
             }
             finally
             {
                 ImGui.EndChild();
             }
-        }
 
-        Drag(origin, size);
-        DrawClose(origin, size, fonts, ref open);
+            Drag(origin, size);
+            DrawClose(origin, size, fonts, ref open);
+            ImGui.SetWindowFontScale(1f);
+        }
         if (!open)
             Close();
         ImGui.End();
@@ -158,11 +157,11 @@ internal sealed class DuelUi
 
         var fieldByHeight = unit / DeckCard.Height;
         var fieldByWidth = (center - 28f * uiScale) / (5f * DeckCard.Width);
-        fieldScale = Math.Clamp(MathF.Min(fieldByHeight, fieldByWidth), 0.10f, 1.6f);
+        fieldScale = Math.Clamp(MathF.Min(fieldByHeight, fieldByWidth), 0.10f, 1.6f * uiScale);
 
         var handByHeight = unit * handUnits / DeckCard.Height;
         var handByWidth = (center - 20f * uiScale) / (handCount * DeckCard.Width);
-        handScale = Math.Clamp(MathF.Min(handByHeight, handByWidth), 0.10f, 1.8f);
+        handScale = Math.Clamp(MathF.Min(handByHeight, handByWidth), 0.10f, 1.8f * uiScale);
     }
 
     public void Close()
@@ -194,7 +193,7 @@ internal sealed class DuelUi
                 ImGui.TextColored(Mute, wire.Notice);
             else
                 ImGui.TextColored(Mute, "Challenge the player you are paired with.");
-            ImGui.Dummy(new Vector2(0f, 8f));
+            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
 
             if (wire?.Incoming == true)
             {
@@ -213,16 +212,16 @@ internal sealed class DuelUi
                 onChallenge?.Invoke();
             }
 
-            ImGui.Dummy(new Vector2(0f, 16f));
+            ImGui.Dummy(new Vector2(0f, 16f * uiScale));
             Caption("PRACTICE");
             ImGui.TextColored(Mute, "Local game only. The other seat is a practice opponent.");
-            ImGui.Dummy(new Vector2(0f, 8f));
+            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
             ImGui.TextColored(InkSoft, "Your deck");
             DeckPick("you", ref youKey);
-            ImGui.Dummy(new Vector2(0f, 8f));
+            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
             ImGui.TextColored(InkSoft, "Opponent deck");
             DeckPick("foe", ref foeKey);
-            ImGui.Dummy(new Vector2(0f, 12f));
+            ImGui.Dummy(new Vector2(0f, 12f * uiScale));
             if (ThemedButton("Start duel", new Vector2(-1f, 34f * uiScale), primary: true))
             {
                 match = DuelMatch.Start(DuelDeck.Practice(youKey), DuelDeck.Practice(foeKey), Environment.TickCount);
@@ -243,10 +242,10 @@ internal sealed class DuelUi
 
     private void DeckPick(string id, ref string key)
     {
-        var width = (ImGui.GetContentRegionAvail().X - 8f) * 0.5f;
+        var width = (ImGui.GetContentRegionAvail().X - 8f * uiScale) * 0.5f;
         if (Pick("Shia##" + id, new Vector2(width, 30f * uiScale), key == "shia"))
             key = "shia";
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, 8f * uiScale);
         if (Pick("Cecilia##" + id, new Vector2(width, 30f * uiScale), key == "cecilia"))
             key = "cecilia";
     }
@@ -273,7 +272,7 @@ internal sealed class DuelUi
         DrawRow(game, foe, monsters: true, fonts, seal, hidden: true);
         DrawRow(game, foe, monsters: false, fonts, seal, hidden: true);
 
-        ImGui.Dummy(new Vector2(0f, 6f));
+        ImGui.Dummy(new Vector2(0f, 6f * uiScale));
         ImGui.TextColored(Gold, "Turn " + game.TurnNumber + "   " + game.Sides[game.Turn].Name + "   " + game.Phase);
         if (game.Winner != null)
             ImGui.TextColored(Gold, game.Sides[game.Winner.Value].Name + " wins.");
@@ -286,7 +285,7 @@ internal sealed class DuelUi
 
         DrawLog(game);
 
-        ImGui.Dummy(new Vector2(0f, 6f));
+        ImGui.Dummy(new Vector2(0f, 6f * uiScale));
         DrawRow(game, localSeat, monsters: false, fonts, seal, hidden: false);
         DrawRow(game, localSeat, monsters: true, fonts, seal, hidden: false);
         ImGui.TextColored(Gold, game.Sides[localSeat].Name + "   LP " + game.Sides[localSeat].Life + "   deck " + game.Sides[localSeat].Deck.Count);
@@ -389,7 +388,7 @@ internal sealed class DuelUi
         if (hand.Count > 0)
         {
             var fit = (ImGui.GetContentRegionAvail().X - gap * Math.Max(0, hand.Count - 1)) / (hand.Count * DeckCard.Width);
-            scale = Math.Clamp(MathF.Min(handScale, fit), 0.12f, 1.8f);
+            scale = Math.Clamp(MathF.Min(handScale, fit), 0.12f, 1.8f * uiScale);
         }
 
         var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
@@ -526,7 +525,7 @@ internal sealed class DuelUi
 
         var avail = ImGui.GetContentRegionAvail();
         var textReserve = Math.Clamp(avail.Y * 0.42f, 140f * uiScale, avail.Y * 0.55f);
-        var scale = Math.Clamp(MathF.Min((avail.X - 8f) / DeckCard.Width, (avail.Y - textReserve) / DeckCard.Height), 0.16f, 1.8f);
+        var scale = Math.Clamp(MathF.Min((avail.X - 8f) / DeckCard.Width, (avail.Y - textReserve) / DeckCard.Height), 0.16f, 1.8f * uiScale);
         var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
         var pad = Math.Max(0f, (avail.X - size.X) * 0.5f);
         if (pad > 0f)
@@ -666,12 +665,7 @@ internal sealed class DuelUi
         var hit = new Vector2(12f, 12f) * screen;
         var hovered = ImGui.IsMouseHoveringRect(at - hit, at + hit);
         draw.AddCircle(at, 11f * screen, Color(hovered ? Gold : Border), 20, 1.3f);
-        using (fonts.Ui.Push())
-        {
-            const string mark = "×";
-            var text = ImGui.CalcTextSize(mark);
-            draw.AddText(at - text * 0.5f, Color(hovered ? Cream : InkSoft), mark);
-        }
+        CardFace.DrawCloseMark(draw, at, 9f * screen, Color(hovered ? Cream : InkSoft));
 
         ImGui.SetCursorScreenPos(at - hit);
         if (ImGui.InvisibleButton("##duel-close", hit * 2f))

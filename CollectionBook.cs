@@ -372,9 +372,7 @@ internal static class CollectionBook
         var at = origin + new Vector2(size.X - 24f * scale, 20f * scale);
         var hit = new Vector2(14f, 14f) * scale;
         var hovered = ImGui.IsMouseHoveringRect(at - hit, at + hit);
-        const string mark = "×";
-        var text = ImGui.CalcTextSize(mark);
-        draw.AddText(at - text * 0.5f, Color(hovered ? Ink : Gold), mark);
+        CardFace.DrawCloseMark(draw, at, 10f * scale, Color(hovered ? Ink : Gold));
         ImGui.SetCursorScreenPos(at - hit);
         if (ImGui.InvisibleButton("##book-close", hit * 2f))
             open = false;
