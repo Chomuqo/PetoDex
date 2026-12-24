@@ -18,7 +18,7 @@ using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
-using PetoDex.V1;
+using PetoDex.V2;
 
 namespace PetoDex;
 
@@ -37,7 +37,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IObjectTable Objects { get; private set; } = null!;
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
 
-    private readonly Companion api = new(localDemo: false);
+    private readonly CompanionV2 api = new();
+    private readonly SemaphoreSlim apiGate = new(1, 1);
+    private readonly Queue<DateTimeOffset> apiCalls = [];
     private readonly CancellationTokenSource lifetime = new();
     private readonly CardFonts fonts;
     private readonly string mapPath;
@@ -47,7 +49,15 @@ public sealed class Plugin : IDalamudPlugin
     private readonly List<Deck.Card> deckCards = [];
     private readonly Dictionary<string, GalleryFace> gallery = [];
     private readonly Dictionary<string, Task<(JsonElement Card, byte[]? Pixels, int Width, int Height)>> cardFetches = [];
+    private readonly Dictionary<string, int> galleryFailures = [];
+    private readonly Dictionary<string, DateTimeOffset> galleryRetryAt = [];
+    private readonly HashSet<string> galleryStopped = [];
+    private static readonly int[] GalleryBackoffSeconds = [5, 15, 30, 60];
     private bool galleryLoading;
+    private int cacheGeneration;
+    private int syncFailures;
+    private bool imagesDirty = true;
+    private bool portraitOwned = true;
     private long listRevision = -1;
     private string listCacheTag = "";
     private bool cacheVerified;
@@ -58,8 +68,7 @@ public sealed class Plugin : IDalamudPlugin
     private string deckOwner = "";
     private bool deckLoading;
     private string? openFacetId;
-    private bool facetBack;
-    private readonly List<Companion.Summary> cards = [];
+    private readonly List<CompanionV2.Summary> cards = [];
     private readonly List<MapEntry> maps = [];
     private readonly object gate = new();
 
@@ -113,6 +122,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         fonts = new CardFonts(Interface.UiBuilder.FontAtlas);
         LoadSeal();
+        LoadDeckArt();
         mapPath = Path.Combine(Interface.ConfigDirectory.FullName, "maps.json");
         dexPath = Path.Combine(Interface.ConfigDirectory.FullName, "dex.json");
         LoadMaps();
@@ -150,9 +160,10 @@ public sealed class Plugin : IDalamudPlugin
         Interface.UiBuilder.OpenMainUi -= OpenMainUi;
         Interface.UiBuilder.OpenConfigUi -= OpenConfigUi;
         Commands.RemoveHandler(CommandName);
-        portrait?.Dispose();
+        ReleasePortrait();
         ClearAlts();
         seal?.Dispose();
+        DeckArt.Clear();
         fonts.Dispose();
         api.Dispose();
         lifetime.Dispose();
@@ -200,7 +211,8 @@ public sealed class Plugin : IDalamudPlugin
     {
         try
         {
-            UploadImages();
+            if (imagesDirty)
+                UploadImages();
             if (windowOpen)
                 DrawWindow();
             if (collectionOpen)
@@ -219,7 +231,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void DrawWindow()
     {
-        Companion.Summary[] list;
+        CompanionV2.Summary[] list;
         lock (gate)
             list = cards.ToArray();
 
@@ -268,7 +280,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void DrawCollection()
     {
-        Companion.Summary[] list;
+        CompanionV2.Summary[] list;
         lock (gate)
             list = cards.ToArray();
 
@@ -308,9 +320,15 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (opening)
         {
-            DrawOpening();
-            if (opening)
-                return;
+            JsonElement? openingCard;
+            lock (gate)
+                openingCard = openCard;
+            if (cacheVerified && openingCard != null)
+            {
+                DrawOpening();
+                if (opening)
+                    return;
+            }
         }
 
         if (placeCard)
@@ -585,18 +603,49 @@ public sealed class Plugin : IDalamudPlugin
         var pos = Vector2.Lerp(start, restPos, eased);
         pos.Y -= MathF.Sin(along * MathF.PI) * 22f;
 
-        CardFace.DrawFront(
-            ImGui.GetForegroundDrawList(),
-            pos,
-            scale,
-            scale,
-            Vector2.Zero,
-            card.Value,
-            portrait,
-            portraitWidth,
-            portraitHeight,
-            seal,
-            fonts);
+        if (openFacetId != null)
+        {
+            var facet = deckCards.Find(item => item.Id == openFacetId);
+            if (facet != null)
+            {
+                var art = portrait;
+                var artWidth = portraitWidth;
+                var artHeight = portraitHeight;
+                if (DeckArt.TryGet(facet.Art, out var custom, out var customWidth, out var customHeight))
+                {
+                    art = custom;
+                    artWidth = customWidth;
+                    artHeight = customHeight;
+                }
+
+                DeckCard.DrawFront(
+                    ImGui.GetForegroundDrawList(),
+                    pos,
+                    scale,
+                    DeckCard.FromDeck(facet, deckOwner),
+                    art,
+                    artWidth,
+                    artHeight,
+                    fonts,
+                    scale);
+            }
+        }
+        else
+        {
+            CardFace.DrawFront(
+                ImGui.GetForegroundDrawList(),
+                pos,
+                scale,
+                scale,
+                Vector2.Zero,
+                card.Value,
+                portrait,
+                portraitWidth,
+                portraitHeight,
+                seal,
+                fonts);
+        }
+
         CardFace.DrawEffects(
             ImGui.GetForegroundDrawList(),
             pos,
@@ -744,6 +793,12 @@ public sealed class Plugin : IDalamudPlugin
         {
             var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(width, height);
             portrait = Textures.CreateFromRaw(spec, pixels, "PetoDex portrait");
+            portraitOwned = true;
+            lock (gate)
+            {
+                if (ReferenceEquals(portraitPixels, pixels))
+                    portraitPixels = null;
+            }
         }
 
         foreach (var alt in alts)
@@ -752,6 +807,7 @@ public sealed class Plugin : IDalamudPlugin
             {
                 var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(alt.Width, alt.Height);
                 alt.Texture = Textures.CreateFromRaw(spec, alt.Pixels, "PetoDex alt");
+                alt.Pixels = null;
             }
         }
 
@@ -759,11 +815,22 @@ public sealed class Plugin : IDalamudPlugin
         {
             var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(sealWidth, sealHeight);
             seal = Textures.CreateFromRaw(spec, sealPixels, "PetoDex mark");
+            sealPixels = null;
         }
+
+        DeckArt.Upload((pixels, width, height) =>
+        {
+            var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(width, height);
+            return Textures.CreateFromRaw(spec, pixels, "PetoDex deck art");
+        });
 
         GalleryFace[] faces;
         lock (gate)
             faces = gallery.Values.ToArray();
+        var pending = portrait == null && pixels != null;
+        foreach (var alt in alts)
+            pending |= alt.Texture == null && alt.Width > 0 && alt.Height > 0;
+        pending |= seal == null && sealPixels != null;
         foreach (var face in faces)
         {
             if (face.Pixels != null && face.Texture == null && face.Width > 0 && face.Height > 0)
@@ -773,12 +840,41 @@ public sealed class Plugin : IDalamudPlugin
                 lock (gate)
                 {
                     if (gallery.TryGetValue(face.Id, out var current) && ReferenceEquals(current, face) && face.Texture == null)
+                    {
                         face.Texture = created;
+                        face.Pixels = null;
+                    }
                     else
+                    {
                         created.Dispose();
+                    }
                 }
             }
+
+            pending |= face.Texture == null && face.Pixels != null && face.Width > 0 && face.Height > 0;
+
+            if (face.PortraitPixels != null && face.PortraitTexture == null && face.PortraitWidth > 0 && face.PortraitHeight > 0)
+            {
+                var spec = Dalamud.Interface.Textures.RawImageSpecification.Bgra32(face.PortraitWidth, face.PortraitHeight);
+                var created = Textures.CreateFromRaw(spec, face.PortraitPixels, "PetoDex portrait cache");
+                lock (gate)
+                {
+                    if (gallery.TryGetValue(face.Id, out var current) && ReferenceEquals(current, face) && face.PortraitTexture == null)
+                    {
+                        face.PortraitTexture = created;
+                        face.PortraitPixels = null;
+                    }
+                    else
+                    {
+                        created.Dispose();
+                    }
+                }
+            }
+
+            pending |= face.PortraitTexture == null && face.PortraitPixels != null && face.PortraitWidth > 0 && face.PortraitHeight > 0;
         }
+
+        imagesDirty = pending;
     }
 
     private bool GalleryIncomplete()
@@ -787,7 +883,11 @@ public sealed class Plugin : IDalamudPlugin
         {
             foreach (var card in cards)
             {
-                if (!string.IsNullOrWhiteSpace(card.Id) && !gallery.ContainsKey(card.Id))
+                if (string.IsNullOrWhiteSpace(card.Id) || galleryStopped.Contains(card.Id))
+                    continue;
+                if (galleryRetryAt.TryGetValue(card.Id, out var retryAt) && DateTimeOffset.UtcNow < retryAt)
+                    continue;
+                if (!gallery.TryGetValue(card.Id, out var face) || face.Card.ValueKind != JsonValueKind.Object || !face.ThumbReady)
                     return true;
             }
         }
@@ -802,30 +902,31 @@ public sealed class Plugin : IDalamudPlugin
 
         galleryLoading = true;
         var current = token;
+        var generation = cacheGeneration;
         try
         {
-            Companion.Summary[] list;
+            CompanionV2.Summary[] list;
             lock (gate)
                 list = cards.ToArray();
 
-            var missing = new List<string>();
+            var missingProfiles = new List<string>();
+            var missingThumbs = new List<string>();
             foreach (var summary in list)
             {
                 var id = summary.Id;
-                if (string.IsNullOrWhiteSpace(id))
+                if (string.IsNullOrWhiteSpace(id) || !GalleryCardDue(id))
                     continue;
                 lock (gate)
                 {
-                    if (!gallery.ContainsKey(id))
-                        missing.Add(id);
+                    if (!gallery.TryGetValue(id, out var face) || face.Card.ValueKind != JsonValueKind.Object)
+                        missingProfiles.Add(id);
+                    else if (!face.ThumbReady)
+                        missingThumbs.Add(id);
                 }
             }
 
-            using var slots = new SemaphoreSlim(4);
-            var tasks = new List<Task>(missing.Count);
-            foreach (var id in missing)
-                tasks.Add(LoadGalleryCardAsync(current, id, slots));
-            await Task.WhenAll(tasks);
+            await LoadProfilesAsync(current, missingProfiles, generation);
+            await LoadThumbnailsAsync(current, missingThumbs, generation);
         }
         catch (OperationCanceledException)
         {
@@ -840,17 +941,24 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private async Task LoadGalleryCardAsync(string current, string id, SemaphoreSlim slots)
+    private bool GalleryCardDue(string id)
+    {
+        if (galleryStopped.Contains(id))
+            return false;
+        return !galleryRetryAt.TryGetValue(id, out var retryAt) || DateTimeOffset.UtcNow >= retryAt;
+    }
+
+    private async Task LoadGalleryCardAsync(string current, string id, int generation, SemaphoreSlim slots)
     {
         await slots.WaitAsync(lifetime.Token);
         try
         {
-            if (token != current || Waiting())
+            if (token != current || Waiting() || generation != cacheGeneration)
                 return;
 
             lock (gate)
             {
-                if (gallery.ContainsKey(id))
+                if (gallery.ContainsKey(id) || !GalleryCardDue(id))
                     return;
             }
 
@@ -861,7 +969,7 @@ public sealed class Plugin : IDalamudPlugin
             var height = fetched.Height;
             await OnFramework(() =>
             {
-                if (token != current)
+                if (token != current || generation != cacheGeneration)
                     return;
                 lock (gate)
                 {
@@ -875,13 +983,58 @@ public sealed class Plugin : IDalamudPlugin
                         Width = width,
                         Height = height,
                     };
+                    galleryFailures.Remove(id);
+                    galleryRetryAt.Remove(id);
                 }
+
+                imagesDirty = true;
             });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            await OnFramework(() => NoteGalleryFailure(id, generation, ex));
         }
         finally
         {
             slots.Release();
         }
+    }
+
+    private void NoteGalleryFailure(string id, int generation, Exception ex)
+    {
+        if (generation != cacheGeneration)
+            return;
+
+        if (ex is HttpRequestException unauthorized && unauthorized.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            HandleFailure(ex);
+            return;
+        }
+
+        if (ex is HttpRequestException missing && missing.StatusCode == HttpStatusCode.NotFound)
+        {
+            galleryStopped.Add(id);
+            status = "That card is gone. Refresh the list.";
+            return;
+        }
+
+        if (ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            HandleFailure(ex);
+            galleryRetryAt[id] = retryAfter;
+            return;
+        }
+
+        galleryFailures.TryGetValue(id, out var failures);
+        failures++;
+        galleryFailures[id] = failures;
+        var delay = GalleryBackoffSeconds[Math.Min(failures, GalleryBackoffSeconds.Length) - 1];
+        galleryRetryAt[id] = DateTimeOffset.UtcNow.AddSeconds(delay);
+        status = Friendly(ex);
+        Log.Warning("PetoDex gallery card failed. Retrying in {Delay} seconds.", delay);
     }
 
     private void RememberCard(string id, JsonElement card, byte[]? pixels, int width, int height)
@@ -892,17 +1045,25 @@ public sealed class Plugin : IDalamudPlugin
 
         lock (gate)
         {
-            if (gallery.TryGetValue(id, out var previous))
-                previous.Texture?.Dispose();
-
-            gallery[id] = new GalleryFace
+            if (!gallery.TryGetValue(id, out var face))
             {
-                Id = id,
-                Card = card,
-                Pixels = pixels,
-                Width = width,
-                Height = height,
-            };
+                face = new GalleryFace { Id = id };
+                gallery[id] = face;
+            }
+
+            face.Card = card;
+            if (pixels != null && width > 0 && height > 0)
+            {
+                if (!portraitOwned && ReferenceEquals(portrait, face.PortraitTexture))
+                    portrait = null;
+                face.PortraitTexture?.Dispose();
+                face.PortraitTexture = null;
+                face.PortraitPixels = pixels;
+                face.PortraitWidth = width;
+                face.PortraitHeight = height;
+                face.PortraitReady = true;
+                imagesDirty = true;
+            }
 
             if (name.Length > 0)
             {
@@ -935,9 +1096,9 @@ public sealed class Plugin : IDalamudPlugin
             {
                 pending = existing;
             }
-            else if (gallery.TryGetValue(id, out var face))
+            else if (gallery.TryGetValue(id, out var face) && face.Card.ValueKind == JsonValueKind.Object && face.PortraitReady)
             {
-                return (face.Card, face.Pixels, face.Width, face.Height);
+                return (face.Card, face.PortraitPixels, face.PortraitWidth, face.PortraitHeight);
             }
             else
             {
@@ -964,17 +1125,64 @@ public sealed class Plugin : IDalamudPlugin
     {
         try
         {
-            var profile = await api.GetCardAsync(token, id, lifetime.Token);
-            if (profile.Card.ValueKind != JsonValueKind.Object)
-                throw new JsonException();
+            JsonElement card;
+            lock (gate)
+            {
+                if (gallery.TryGetValue(id, out var cached) && cached.Card.ValueKind == JsonValueKind.Object)
+                    card = cached.Card;
+                else
+                    card = default;
+            }
+
+            if (card.ValueKind != JsonValueKind.Object)
+            {
+                await LoadProfilesAsync(token, [id], cacheGeneration);
+                lock (gate)
+                {
+                    if (!gallery.TryGetValue(id, out var loaded) || loaded.Card.ValueKind != JsonValueKind.Object)
+                        throw new JsonException();
+                    card = loaded.Card;
+                }
+            }
 
             byte[]? pixels = null;
             var width = 0;
             var height = 0;
-            if (profile.Card.TryGetProperty("portrait", out var portraitValue) && portraitValue.ValueKind == JsonValueKind.String)
+            lock (gate)
+            {
+                if (gallery.TryGetValue(id, out var face) && face.PortraitReady)
+                {
+                    pixels = face.PortraitPixels;
+                    width = face.PortraitWidth;
+                    height = face.PortraitHeight;
+                    return (card, pixels, width, height);
+                }
+            }
+
+            var portrait = await CallAsync(() => api.PortraitAsync(token, id, listCacheTag, lifetime.Token));
+            if (portrait.Entries.Length > 0
+                && portrait.Entries[0].TryGetProperty("portrait", out var portraitValue)
+                && portraitValue.ValueKind == JsonValueKind.String)
                 Portrait.TryDecode(portraitValue.GetString(), out pixels, out width, out height);
 
-            return (profile.Card.Clone(), pixels, width, height);
+            await OnFramework(() =>
+            {
+                if (token != this.token)
+                    return;
+                lock (gate)
+                {
+                    if (!gallery.TryGetValue(id, out var face))
+                        return;
+                    face.PortraitPixels = pixels;
+                    face.PortraitWidth = width;
+                    face.PortraitHeight = height;
+                    face.PortraitReady = true;
+                }
+
+                imagesDirty = pixels != null;
+            });
+
+            return (card, pixels, width, height);
         }
         catch
         {
@@ -989,18 +1197,22 @@ public sealed class Plugin : IDalamudPlugin
 
         lock (gate)
         {
-            if (gallery.ContainsKey(id) && !cardFetches.ContainsKey(id))
+            if (gallery.TryGetValue(id, out var cached)
+                && cached.Card.ValueKind == JsonValueKind.Object
+                && cached.PortraitReady
+                && !cardFetches.ContainsKey(id))
                 return;
         }
 
         var current = token;
+        var generation = cacheGeneration;
         try
         {
             var fetched = await FetchCardAsync(current, id);
             var loadedAlts = ReadAlts(fetched.Card);
             await OnFramework(() =>
             {
-                if (token != current)
+                if (token != current || generation != cacheGeneration)
                 {
                     foreach (var alt in loadedAlts)
                         alt.Texture?.Dispose();
@@ -1017,16 +1229,8 @@ public sealed class Plugin : IDalamudPlugin
 
                 ClearAlts();
                 alts.AddRange(loadedAlts);
-                lock (gate)
-                {
-                    openCard = fetched.Card;
-                    portraitPixels = fetched.Pixels;
-                    portraitWidth = fetched.Width;
-                    portraitHeight = fetched.Height;
-                }
-
-                portrait?.Dispose();
-                portrait = null;
+                imagesDirty = true;
+                ShowPortrait(id, fetched.Pixels, fetched.Width, fetched.Height);
             });
         }
         catch (OperationCanceledException)
@@ -1042,12 +1246,14 @@ public sealed class Plugin : IDalamudPlugin
     {
         lock (gate)
         {
-            if (gallery.TryGetValue(id, out var face))
+            if (gallery.TryGetValue(id, out var face)
+                && face.Card.ValueKind == JsonValueKind.Object
+                && face.PortraitReady)
             {
                 card = face.Card;
-                pixels = face.Pixels;
-                width = face.Width;
-                height = face.Height;
+                pixels = face.PortraitPixels;
+                width = face.PortraitWidth;
+                height = face.PortraitHeight;
                 return true;
             }
         }
@@ -1059,14 +1265,298 @@ public sealed class Plugin : IDalamudPlugin
         return false;
     }
 
+    private bool TryCachedProfile(string id, out JsonElement card)
+    {
+        lock (gate)
+        {
+            if (gallery.TryGetValue(id, out var face) && face.Card.ValueKind == JsonValueKind.Object)
+            {
+                card = face.Card;
+                return true;
+            }
+        }
+
+        card = default;
+        return false;
+    }
+
+    private void ReleasePortrait()
+    {
+        if (portraitOwned)
+            portrait?.Dispose();
+        portrait = null;
+        portraitOwned = true;
+    }
+
+    private void ShowPortrait(string id, byte[]? pixels, int width, int height)
+    {
+        ReleasePortrait();
+        if (pixels != null && width > 0 && height > 0)
+        {
+            lock (gate)
+            {
+                portraitPixels = pixels;
+                portraitWidth = width;
+                portraitHeight = height;
+            }
+
+            imagesDirty = true;
+            return;
+        }
+
+        lock (gate)
+        {
+            if (gallery.TryGetValue(id, out var face) && face.PortraitTexture != null)
+            {
+                portrait = face.PortraitTexture;
+                portraitOwned = false;
+                portraitWidth = face.PortraitWidth;
+                portraitHeight = face.PortraitHeight;
+            }
+        }
+    }
+
+    private async Task<T> CallAsync<T>(Func<Task<T>> call)
+    {
+        await apiGate.WaitAsync(lifetime.Token);
+        try
+        {
+            while (apiCalls.Count > 0 && DateTimeOffset.UtcNow - apiCalls.Peek() >= TimeSpan.FromMinutes(1))
+                apiCalls.Dequeue();
+            if (apiCalls.Count >= 28)
+            {
+                var wait = TimeSpan.FromMinutes(1) - (DateTimeOffset.UtcNow - apiCalls.Peek()) + TimeSpan.FromMilliseconds(250);
+                if (wait > TimeSpan.Zero)
+                    await Task.Delay(wait, lifetime.Token);
+            }
+
+            var result = await call();
+            apiCalls.Enqueue(DateTimeOffset.UtcNow);
+            return result;
+        }
+        finally
+        {
+            apiGate.Release();
+        }
+    }
+
+    private void ApplyDirectory(CompanionV2.Directory list)
+    {
+        var tagChanged = listCacheTag != list.CacheTag;
+        if (tagChanged)
+            cacheGeneration++;
+
+        listRevision = list.Revision;
+        listCacheTag = list.CacheTag;
+        cacheVerified = true;
+        lastRevisionCheck = DateTimeOffset.UtcNow;
+        syncFailures = 0;
+
+        var keep = new HashSet<string>();
+        lock (gate)
+        {
+            cards.Clear();
+            foreach (var stamp in list.Cards)
+            {
+                if (stamp == null || string.IsNullOrWhiteSpace(stamp.Id) || stamp.Id.Contains('/') || stamp.Id.Contains('\\'))
+                    continue;
+
+                keep.Add(stamp.Id);
+                if (!gallery.TryGetValue(stamp.Id, out var face))
+                {
+                    face = new GalleryFace { Id = stamp.Id };
+                    gallery[stamp.Id] = face;
+                }
+
+                if (face.ProfileStamp != stamp.Profile)
+                {
+                    face.ProfileStamp = stamp.Profile ?? "";
+                    face.Card = default;
+                }
+
+                if (face.PortraitStamp != (stamp.Portrait ?? ""))
+                {
+                    face.PortraitStamp = stamp.Portrait ?? "";
+                    face.PortraitReady = false;
+                    face.PortraitPixels = null;
+                    if (!portraitOwned && ReferenceEquals(portrait, face.PortraitTexture))
+                        portrait = null;
+                    face.PortraitTexture?.Dispose();
+                    face.PortraitTexture = null;
+                }
+
+                var thumb = stamp.Thumbnail ?? "";
+                if (face.ThumbStamp != thumb)
+                {
+                    face.ThumbStamp = thumb;
+                    face.ThumbReady = thumb.Length == 0;
+                    face.Pixels = null;
+                    face.Texture?.Dispose();
+                    face.Texture = null;
+                }
+
+                var name = face.Card.ValueKind == JsonValueKind.Object ? NameFromProfile(face.Card) : stamp.Id;
+                cards.Add(new CompanionV2.Summary(stamp.Id, name));
+            }
+        }
+
+        PruneGallery();
+        galleryStopped.RemoveWhere(id => !keep.Contains(id));
+        status = cards.Count == 0 ? "Paired. No cards are available." : "Paired. " + cards.Count + " cards.";
+
+        if (cardOpen && openCardId != null && !keep.Contains(openCardId))
+        {
+            cardOpen = false;
+            openFacetId = null;
+        }
+    }
+
+    private async Task LoadMissingProfilesAsync(string current)
+    {
+        CompanionV2.Summary[] list;
+        lock (gate)
+            list = cards.ToArray();
+
+        var missing = new List<string>();
+        foreach (var card in list)
+        {
+            lock (gate)
+            {
+                if (!gallery.TryGetValue(card.Id, out var face) || face.Card.ValueKind != JsonValueKind.Object)
+                    missing.Add(card.Id);
+            }
+        }
+
+        await LoadProfilesAsync(current, missing, cacheGeneration);
+    }
+
+    private async Task LoadProfilesAsync(string current, List<string> ids, int generation)
+    {
+        for (var i = 0; i < ids.Count; i += 4)
+        {
+            if (token != current || generation != cacheGeneration || Waiting())
+                return;
+
+            var batch = ids.GetRange(i, Math.Min(4, ids.Count - i));
+            var tag = listCacheTag;
+            var items = await CallAsync(() => api.ProfilesAsync(current, batch, tag, lifetime.Token));
+            await OnFramework(() =>
+            {
+                if (token != current || generation != cacheGeneration || listCacheTag != tag)
+                    return;
+
+                for (var itemIndex = 0; itemIndex < items.Entries.Length; itemIndex++)
+                {
+                    var item = items.Entries[itemIndex];
+                    var id = ItemId(item);
+                    if (id.Length == 0 && itemIndex < batch.Count)
+                        id = batch[itemIndex];
+                    if (id.Length == 0 || !gallery.TryGetValue(id, out var face))
+                        continue;
+
+                    face.Card = item.Clone();
+                    var name = NameFromProfile(item);
+                    for (var n = 0; n < cards.Count; n++)
+                    {
+                        if (cards[n].Id == id)
+                            cards[n] = cards[n] with { DisplayName = name };
+                    }
+                }
+            });
+        }
+    }
+
+    private async Task LoadThumbnailsAsync(string current, List<string> ids, int generation)
+    {
+        for (var i = 0; i < ids.Count; i += 16)
+        {
+            if (token != current || generation != cacheGeneration || Waiting())
+                return;
+
+            var batch = ids.GetRange(i, Math.Min(16, ids.Count - i));
+            var tag = listCacheTag;
+            try
+            {
+                var items = await CallAsync(() => api.ThumbnailsAsync(current, batch, tag, lifetime.Token));
+                await OnFramework(() =>
+                {
+                    if (token != current || generation != cacheGeneration || listCacheTag != tag)
+                        return;
+
+                    foreach (var item in items.Entries)
+                    {
+                        var id = ItemId(item);
+                        if (id.Length == 0 || !gallery.TryGetValue(id, out var face))
+                            continue;
+
+                        byte[]? pixels = null;
+                        var width = 0;
+                        var height = 0;
+                        if (item.TryGetProperty("thumbnail", out var thumb) && thumb.ValueKind == JsonValueKind.String)
+                            Portrait.TryDecode(thumb.GetString(), out pixels, out width, out height);
+
+                        face.Pixels = pixels;
+                        face.Width = width;
+                        face.Height = height;
+                        face.ThumbReady = true;
+                        galleryFailures.Remove(id);
+                        galleryRetryAt.Remove(id);
+                    }
+
+                    imagesDirty = true;
+                });
+            }
+            catch (Exception ex)
+            {
+                foreach (var id in batch)
+                    await OnFramework(() => NoteGalleryFailure(id, generation, ex));
+                if (ex is HttpRequestException missing && missing.StatusCode == HttpStatusCode.NotFound)
+                    await RefreshAsync();
+                return;
+            }
+        }
+    }
+
+    private static string ItemId(JsonElement item)
+    {
+        return item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+            ? id.GetString()?.Trim() ?? ""
+            : "";
+    }
+
+    private static string NameFromProfile(JsonElement card)
+    {
+        foreach (var field in new[] { "displayName", "name", "petName", "nickname" })
+        {
+            if (card.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String)
+            {
+                var text = value.GetString()?.Trim() ?? "";
+                if (text.Length > 0)
+                    return text;
+            }
+        }
+
+        return "Unknown";
+    }
+
     private void ClearGallery()
     {
         lock (gate)
         {
             foreach (var face in gallery.Values)
+            {
+                if (!portraitOwned && (ReferenceEquals(portrait, face.Texture) || ReferenceEquals(portrait, face.PortraitTexture)))
+                    portrait = null;
                 face.Texture?.Dispose();
+                face.PortraitTexture?.Dispose();
+            }
+
             gallery.Clear();
             cardFetches.Clear();
+            galleryFailures.Clear();
+            galleryRetryAt.Clear();
+            galleryStopped.Clear();
+            cacheGeneration++;
         }
     }
 
@@ -1091,8 +1581,49 @@ public sealed class Plugin : IDalamudPlugin
             foreach (var id in drop)
             {
                 gallery[id].Texture?.Dispose();
+                gallery[id].PortraitTexture?.Dispose();
                 gallery.Remove(id);
             }
+        }
+    }
+
+    private void LoadDeckArt()
+    {
+        LoadDeckArt("cecilia-privilege", "PetoDex.cecilia-privilege.jpg");
+        LoadDeckArt("cecilia-hurty-fangy", "PetoDex.cecilia-hurty-fangy.jpg");
+        LoadDeckArt("cecilia-finger-snap", "PetoDex.cecilia-finger-snap.jpg");
+        LoadDeckArt("cecilia-mistress-time", "PetoDex.cecilia-mistress-time.jpg");
+        LoadDeckArt("cecilia-behave", "PetoDex.cecilia-behave.jpg");
+        LoadDeckArt("cecilia-the-heart", "PetoDex.cecilia-the-heart.jpg");
+        LoadDeckArt("cecilia-nuris-furry", "PetoDex.cecilia-nuris-furry.jpg");
+        LoadDeckArt("shia-i-told-you-so", "PetoDex.shia-i-told-you-so.jpg");
+        LoadDeckArt("shia-benevolent-micromanagement", "PetoDex.shia-benevolent-micromanagement.jpg");
+        LoadDeckArt("shia-contingency-plan", "PetoDex.shia-contingency-plan.jpg");
+        LoadDeckArt("shia-blonde", "PetoDex.shia-blonde.jpg");
+        LoadDeckArt("shia-trashy-pet", "PetoDex.shia-trashy-pet.jpg");
+        LoadDeckArt("shia-the-shank", "PetoDex.shia-the-shank.jpg");
+        LoadDeckArt("shia-unleashed", "PetoDex.shia-unleashed.jpg");
+    }
+
+    private void LoadDeckArt(string key, string resource)
+    {
+        try
+        {
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource);
+            if (stream == null)
+                return;
+
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            if (!Portrait.TryDecodeBytes(memory.ToArray(), out var pixels, out var width, out var height))
+                return;
+
+            DeckArt.Queue(key, pixels, width, height);
+            imagesDirty = true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not load PetoDex deck art.");
         }
     }
 
@@ -1112,6 +1643,7 @@ public sealed class Plugin : IDalamudPlugin
                 sealPixels = pixels;
                 sealWidth = width;
                 sealHeight = height;
+                imagesDirty = true;
             }
         }
         catch (Exception ex)
@@ -1134,7 +1666,7 @@ public sealed class Plugin : IDalamudPlugin
         });
         try
         {
-            var grant = await api.PairAsync(code, lifetime.Token);
+            var grant = await CallAsync(() => api.PairAsync(code, lifetime.Token));
             var saved = false;
             await OnFramework(() =>
             {
@@ -1144,7 +1676,7 @@ public sealed class Plugin : IDalamudPlugin
                 if (!saved)
                     Log.Warning("PetoDex could not store the pairing. Windows error {Error}.", TokenStore.LastError());
             });
-            await RefreshAsync();
+            await RefreshAsync(true);
             if (!saved)
             {
                 await OnFramework(() =>
@@ -1175,9 +1707,9 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(bool alreadyBusy = false)
     {
-        if (token == null || busy)
+        if (token == null || (busy && !alreadyBusy))
             return;
 
         if (Waiting())
@@ -1191,45 +1723,27 @@ public sealed class Plugin : IDalamudPlugin
         var current = token;
         try
         {
-            var list = await api.ListAsync(current, lifetime.Token);
+            var list = await CallAsync(() => api.ChangesAsync(current, string.IsNullOrEmpty(listCacheTag) ? null : listCacheTag, lifetime.Token));
+            if (list == null)
+            {
+                await OnFramework(() =>
+                {
+                    if (token != current)
+                        return;
+                    cacheVerified = true;
+                    lastRevisionCheck = DateTimeOffset.UtcNow;
+                });
+                return;
+            }
+
             await OnFramework(() =>
             {
                 if (token != current)
                     return;
-
-                lock (gate)
-                {
-                    cards.Clear();
-                    cards.AddRange(Sanitize(list.Cards));
-                }
-
-                var tag = list.CacheTag ?? "";
-                var changed = listRevision != list.Revision || listCacheTag != tag;
-                listRevision = list.Revision;
-                listCacheTag = tag;
-                cacheVerified = true;
-                lastRevisionCheck = DateTimeOffset.UtcNow;
-                if (changed)
-                {
-                    ClearGallery();
-                    if (cardOpen)
-                    {
-                        lock (gate)
-                        {
-                            openCard = null;
-                            portraitPixels = null;
-                        }
-                    }
-                }
-                else
-                {
-                    PruneGallery();
-                }
-
-                status = cards.Count == 0 ? "Paired. No cards are available." : "Paired. " + cards.Count + " cards.";
-                if (changed && cardOpen && openCardId != null)
-                    _ = OpenCardAsync(openCardId);
+                ApplyDirectory(list);
             });
+
+            await LoadMissingProfilesAsync(current);
         }
         catch (OperationCanceledException)
         {
@@ -1239,7 +1753,11 @@ public sealed class Plugin : IDalamudPlugin
             await OnFramework(() =>
             {
                 if (!(ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests))
+                {
                     cacheVerified = false;
+                    NoteSyncBackoff(ex);
+                }
+
                 HandleFailure(ex);
             });
         }
@@ -1278,14 +1796,12 @@ public sealed class Plugin : IDalamudPlugin
         lastRevisionCheck = DateTimeOffset.UtcNow;
         try
         {
-            var state = await api.RevisionAsync(current, lifetime.Token);
-            var tag = state.CacheTag ?? "";
-            var changed = false;
+            var state = await CallAsync(() => api.RevisionAsync(current, string.IsNullOrEmpty(listCacheTag) ? null : listCacheTag, lifetime.Token));
+            var changed = state != null && (listRevision != state.Revision || listCacheTag != (state.CacheTag ?? ""));
             await OnFramework(() =>
             {
                 if (token != current)
                     return;
-                changed = listRevision != state.Revision || listCacheTag != tag;
                 if (!changed)
                     cacheVerified = true;
             });
@@ -1303,7 +1819,11 @@ public sealed class Plugin : IDalamudPlugin
                 if (token != current)
                     return;
                 if (!(ex is HttpRequestException limited && limited.StatusCode == HttpStatusCode.TooManyRequests))
+                {
                     cacheVerified = false;
+                    NoteSyncBackoff(ex);
+                }
+
                 HandleFailure(ex);
             });
         }
@@ -1330,19 +1850,32 @@ public sealed class Plugin : IDalamudPlugin
         deckCards.Clear();
 
         var current = token;
+        var generation = cacheGeneration;
         try
         {
             JsonElement card;
             byte[]? pixels;
             var width = 0;
             var height = 0;
-            if (!TryCachedCard(id, out card, out pixels, out width, out height))
+            var reused = TryCachedProfile(id, out card);
+            pixels = null;
+            if (reused)
             {
-                var fetched = await FetchCardAsync(current, id);
-                card = fetched.Card;
-                pixels = fetched.Pixels;
-                width = fetched.Width;
-                height = fetched.Height;
+                lock (gate)
+                {
+                    if (gallery.TryGetValue(id, out var face) && face.PortraitReady)
+                    {
+                        pixels = face.PortraitPixels;
+                        width = face.PortraitWidth;
+                        height = face.PortraitHeight;
+                    }
+                }
+            }
+            else
+            {
+                await LoadProfilesAsync(current, [id], generation);
+                if (!TryCachedProfile(id, out card))
+                    throw new JsonException();
             }
 
             var built = Deck.Build(card);
@@ -1353,11 +1886,21 @@ public sealed class Plugin : IDalamudPlugin
                 {
                     foreach (var alt in loadedAlts)
                         alt.Texture?.Dispose();
+                    deckLoading = false;
+                    return;
+                }
+
+                if (generation != cacheGeneration)
+                {
+                    foreach (var alt in loadedAlts)
+                        alt.Texture?.Dispose();
+                    deckLoading = false;
                     return;
                 }
 
                 ClearAlts();
                 alts.AddRange(loadedAlts);
+                imagesDirty = true;
                 viewingAlt = -1;
                 deckCards.Clear();
                 deckCards.AddRange(built);
@@ -1369,18 +1912,15 @@ public sealed class Plugin : IDalamudPlugin
                 }
 
                 MarkSeen(id);
-                RememberCard(id, card, pixels, width, height);
+                if (!reused)
+                    RememberCard(id, card, pixels, width, height);
                 lock (gate)
                 {
                     openCardId = id;
                     openCard = card;
-                    portraitPixels = pixels;
-                    portraitWidth = width;
-                    portraitHeight = height;
                 }
 
-                portrait?.Dispose();
-                portrait = null;
+                ShowPortrait(id, pixels, width, height);
             });
         }
         catch (OperationCanceledException)
@@ -1408,18 +1948,23 @@ public sealed class Plugin : IDalamudPlugin
             return;
 
         openFacetId = facet.Id;
-        facetBack = false;
         openCardId = deckId;
         cardBack = false;
         flipping = false;
         connectionsOpen = false;
         altsOpen = false;
-        opening = false;
-        placeCard = true;
+        opening = true;
+        openTime = 0f;
+        placeCard = false;
         cardOpen = true;
-        CardFace.ResetBack();
+        burst = 1f;
+        tilt = Vector2.Zero;
+        openWorld = null;
+        openObjectId = 0;
         var view = ImGui.GetMainViewport();
+        openFrom = view.Pos + view.Size * 0.5f;
         restPos = view.Pos + (view.Size - new Vector2(CardFace.Width, CardFace.Height)) * 0.5f;
+        CardFace.ResetBack();
         _ = RefreshCachedCardAsync(deckId);
     }
 
@@ -1436,40 +1981,83 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!flipping)
             cardPos = ImGui.GetWindowPos();
+        var faceWidth = CardFace.Width * (flipping ? Math.Max(0.04f, FlipPinch()) : 1f);
         var visual = VisualOrigin(cardPos);
-        UpdateTilt(ImGui.GetIO().DeltaTime, CardFace.Width, visual, false);
-        CardFace.DrawShadow(ImGui.GetBackgroundDrawList(), visual, tilt, hoverLift);
+        UpdateTilt(ImGui.GetIO().DeltaTime, faceWidth, visual, flipping);
+        if (!flipping)
+            CardFace.DrawShadow(ImGui.GetBackgroundDrawList(), visual, tilt, hoverLift);
         ImGui.SetCursorScreenPos(visual);
-        if (facetBack)
-            DeckCard.DrawBack(ImGui.GetWindowDrawList(), visual, 1f, seal, fonts);
+
+        var art = portrait;
+        var artWidth = portraitWidth;
+        var artHeight = portraitHeight;
+        if (DeckArt.TryGet(facet.Art, out var custom, out var customWidth, out var customHeight))
+        {
+            art = custom;
+            artWidth = customWidth;
+            artHeight = customHeight;
+        }
+
+        if (cardBack)
+            DeckCard.DrawBack(ImGui.GetWindowDrawList(), visual, faceWidth / CardFace.Width, seal, fonts, 1f, tilt);
         else
+        {
             DeckCard.DrawFront(
                 ImGui.GetWindowDrawList(),
                 visual,
-                1f,
+                faceWidth / CardFace.Width,
                 DeckCard.FromDeck(facet, deckOwner),
-                portrait,
-                portraitWidth,
-                portraitHeight,
-                fonts);
-        ImGui.Dummy(new Vector2(CardFace.Width, CardFace.Height));
-        ImGui.SetCursorScreenPos(visual + new Vector2(18f, CardFace.Height + 8f));
-        if (ImGui.InvisibleButton("##facet-turn", new Vector2(72f, 24f)))
-            facetBack = !facetBack;
-        ImGui.GetWindowDrawList().AddText(visual + new Vector2(22f, CardFace.Height + 10f), ImGui.GetColorU32(new Vector4(0.95f, 0.78f, 0.53f, 1f)), facetBack ? "Front" : "Turn");
-
-        if (CardFace.DrawClose(visual, tilt))
-        {
-            cardOpen = false;
-            openFacetId = null;
+                art,
+                artWidth,
+                artHeight,
+                fonts,
+                1f,
+                tilt);
         }
 
-        if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.LeftArrow))
-            StepFacet(-1);
-        if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.RightArrow))
-            StepFacet(1);
+        ImGui.Dummy(new Vector2(faceWidth, CardFace.Height));
+        CardFace.DrawEffects(
+            ImGui.GetWindowDrawList(),
+            visual,
+            faceWidth,
+            CardFace.Height,
+            tilt,
+            (float)ImGui.GetTime(),
+            cardHover,
+            burst);
+
+        if (!flipping)
+        {
+            if (CardFace.DrawTurn(visual, faceWidth, cardBack, tilt))
+            {
+                flipping = true;
+                flipTime = 0f;
+                flipSwapped = false;
+                flipTarget = !cardBack;
+                flipAnchor = cardPos;
+                burst = 1f;
+            }
+
+            if (CardFace.DrawClose(visual, tilt))
+            {
+                cardOpen = false;
+                openFacetId = null;
+            }
+
+            if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.LeftArrow))
+                StepFacet(-1);
+            if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.RightArrow))
+                StepFacet(1);
+        }
 
         ImGui.End();
+    }
+
+    private float FlipPinch()
+    {
+        var p = Math.Clamp(flipTime / 0.56f, 0f, 1f);
+        var pinch = p < 0.5f ? 1f - p * 2f : (p - 0.5f) * 2f;
+        return Math.Max(0.04f, pinch);
     }
 
     private void StepFacet(int direction)
@@ -1487,7 +2075,8 @@ public sealed class Plugin : IDalamudPlugin
             if (next.General)
                 continue;
             openFacetId = next.Id;
-            facetBack = false;
+            cardBack = false;
+            flipping = false;
             CardFace.ResetBack();
             return;
         }
@@ -1508,23 +2097,36 @@ public sealed class Plugin : IDalamudPlugin
 
         openCardId = id;
         cardBack = false;
+        var seeded = TryCachedProfile(id, out var cachedCard);
         lock (gate)
         {
-            openCard = null;
+            openCard = seeded ? cachedCard : null;
             portraitPixels = null;
         }
 
-        portrait?.Dispose();
-        portrait = null;
+        ReleasePortrait();
         ClearAlts();
+        if (seeded)
+        {
+            byte[]? cachedPixels = null;
+            var cachedWidth = 0;
+            var cachedHeight = 0;
+            lock (gate)
+            {
+                if (gallery.TryGetValue(id, out var face) && face.PortraitReady)
+                {
+                    cachedPixels = face.PortraitPixels;
+                    cachedWidth = face.PortraitWidth;
+                    cachedHeight = face.PortraitHeight;
+                }
+            }
+
+            ShowPortrait(id, cachedPixels, cachedWidth, cachedHeight);
+        }
 
         var current = token;
         try
         {
-            var reused = false;
-            lock (gate)
-                reused = gallery.ContainsKey(id) && !cardFetches.ContainsKey(id);
-
             var fetched = await FetchCardAsync(current, id);
             var card = fetched.Card;
             var pixels = fetched.Pixels;
@@ -1540,31 +2142,38 @@ public sealed class Plugin : IDalamudPlugin
                     return;
                 }
 
-                if (!reused)
-                    RememberCard(id, card, pixels, width, height);
+                RememberCard(id, card, pixels, width, height);
+                lock (gate)
+                    openCard = card;
                 ClearAlts();
                 alts.AddRange(loadedAlts);
+                imagesDirty = true;
                 viewingAlt = -1;
                 MarkSeen(id);
-                lock (gate)
-                {
-                    openCard = card;
-                    portraitPixels = pixels;
-                    portraitWidth = width;
-                    portraitHeight = height;
-                }
+                ShowPortrait(id, pixels, width, height);
             });
         }
         catch (OperationCanceledException)
         {
+            await OnFramework(() =>
+            {
+                if (openCardId == id && openCard == null)
+                {
+                    cardOpen = false;
+                    opening = false;
+                }
+            });
         }
         catch (Exception ex)
         {
             await OnFramework(() =>
             {
                 HandleFailure(ex);
-                cardOpen = false;
-                opening = false;
+                if (openCardId != id || openCard == null)
+                {
+                    cardOpen = false;
+                    opening = false;
+                }
             });
         }
     }
@@ -1656,7 +2265,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void StepCard(int direction)
     {
-        Companion.Summary[] list;
+        CompanionV2.Summary[] list;
         lock (gate)
             list = cards.ToArray();
         if (list.Length == 0 || openCardId == null)
@@ -1870,8 +2479,11 @@ public sealed class Plugin : IDalamudPlugin
 
     private void Disconnect()
     {
+        var current = token;
         token = null;
         TokenStore.Clear();
+        if (!string.IsNullOrEmpty(current))
+            _ = RevokeAsync(current);
         selectedId = null;
         openCardId = null;
         connectionsOpen = false;
@@ -1882,8 +2494,7 @@ public sealed class Plugin : IDalamudPlugin
             portraitPixels = null;
         }
 
-        portrait?.Dispose();
-        portrait = null;
+        ReleasePortrait();
         ClearAlts();
         ClearGallery();
         listRevision = -1;
@@ -1902,6 +2513,29 @@ public sealed class Plugin : IDalamudPlugin
         altsOpen = false;
         viewingAlt = -1;
         status = "Not paired.";
+    }
+
+    private async Task RevokeAsync(string current)
+    {
+        try
+        {
+            await api.DisconnectAsync(current, lifetime.Token);
+        }
+        catch (Exception)
+        {
+            Log.Warning("PetoDex could not revoke the pairing.");
+        }
+    }
+
+    private void NoteSyncBackoff(Exception ex)
+    {
+        if (ex is HttpRequestException http && http.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests)
+            return;
+
+        syncFailures++;
+        var delay = GalleryBackoffSeconds[Math.Min(syncFailures, GalleryBackoffSeconds.Length) - 1];
+        var jitter = Random.Shared.Next(0, 1000);
+        retryAfter = DateTimeOffset.UtcNow.AddSeconds(delay).AddMilliseconds(jitter);
     }
 
     private void HandleFailure(Exception ex)
@@ -1938,6 +2572,8 @@ public sealed class Plugin : IDalamudPlugin
             return "That pairing code is not in the expected form.";
         if (ex is JsonException)
             return "PetoDex sent a reply we could not read.";
+        if (ex is InvalidOperationException refresh && refresh.Message == "Refresh the directory.")
+            return "PetoDex changed. Refresh the list.";
         if (ex is InvalidOperationException)
             return "Windows did not save the PetoDex login.";
         return "PetoDex request failed.";
@@ -1973,9 +2609,9 @@ public sealed class Plugin : IDalamudPlugin
         });
     }
 
-    private static List<Companion.Summary> Sanitize(List<Companion.Summary>? source)
+    private static List<CompanionV2.Summary> Sanitize(List<CompanionV2.Summary>? source)
     {
-        var clean = new List<Companion.Summary>();
+        var clean = new List<CompanionV2.Summary>();
         if (source == null)
             return clean;
 
@@ -1985,7 +2621,7 @@ public sealed class Plugin : IDalamudPlugin
                 continue;
 
             var name = string.IsNullOrWhiteSpace(card.DisplayName) ? card.Id : card.DisplayName;
-            clean.Add(new Companion.Summary(card.Id, name));
+            clean.Add(new CompanionV2.Summary(card.Id, name));
         }
 
         return clean;
@@ -2073,17 +2709,26 @@ public sealed class Plugin : IDalamudPlugin
     internal sealed class GalleryFace
     {
         public string Id { get; init; } = "";
-        public JsonElement Card { get; init; }
-        public byte[]? Pixels { get; init; }
-        public int Width { get; init; }
-        public int Height { get; init; }
+        public JsonElement Card { get; set; }
+        public string ProfileStamp { get; set; } = "";
+        public string PortraitStamp { get; set; } = "";
+        public string ThumbStamp { get; set; } = "";
+        public bool ThumbReady { get; set; }
+        public bool PortraitReady { get; set; }
+        public byte[]? Pixels { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public byte[]? PortraitPixels { get; set; }
+        public int PortraitWidth { get; set; }
+        public int PortraitHeight { get; set; }
         public IDalamudTextureWrap? Texture { get; set; }
+        public IDalamudTextureWrap? PortraitTexture { get; set; }
     }
 
     private sealed class AltFace
     {
         public string Name { get; init; } = "";
-        public byte[]? Pixels { get; init; }
+        public byte[]? Pixels { get; set; }
         public int Width { get; init; }
         public int Height { get; init; }
         public IDalamudTextureWrap? Texture { get; set; }

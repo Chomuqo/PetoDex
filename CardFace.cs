@@ -122,7 +122,7 @@ internal static class CardFace
         DrawOnPlane(draw, plane, fonts.Body, 15f * scaleY, footer ?? "", new Vector2(width * 0.5f, height - 22f * scaleY), InkSoft);
     }
 
-    private readonly record struct Plane(Vector2 Origin, float Width, float Height, Vector2 Tilt)
+    internal readonly record struct Plane(Vector2 Origin, float Width, float Height, Vector2 Tilt)
     {
         public Vector2 Project(float x, float y)
         {
@@ -637,7 +637,7 @@ internal static class CardFace
         }
     }
 
-    private static void FillRoundPlane(ImDrawListPtr draw, Plane plane, float inset, float radius, uint color)
+    internal static void FillRoundPlane(ImDrawListPtr draw, Plane plane, float inset, float radius, uint color)
     {
         var points = RoundPoints(plane, inset, radius);
         draw.PathClear();
@@ -646,7 +646,7 @@ internal static class CardFace
         draw.PathFillConvex(color);
     }
 
-    private static void StrokeRoundPlane(ImDrawListPtr draw, Plane plane, float inset, float radius, uint color, float thickness)
+    internal static void StrokeRoundPlane(ImDrawListPtr draw, Plane plane, float inset, float radius, uint color, float thickness)
     {
         var points = RoundPoints(plane, inset, radius);
         var closed = new Vector2[points.Length + 1];
@@ -687,7 +687,7 @@ internal static class CardFace
         draw.AddQuadFilled(a, b, c, d, color);
     }
 
-    private static void DrawWarpedImage(
+    internal static void DrawWarpedImage(
         ImDrawListPtr draw,
         Plane plane,
         ImTextureID image,
@@ -875,7 +875,7 @@ internal static class CardFace
         return lines;
     }
 
-    private static void DrawOnPlaneLeft(
+    internal static void DrawOnPlaneLeft(
         ImDrawListPtr draw,
         Plane plane,
         Dalamud.Interface.ManagedFontAtlas.IFontHandle font,
@@ -893,7 +893,7 @@ internal static class CardFace
             draw.AddText(ImGui.GetFont(), size * scale, at, Color(color), text);
     }
 
-    private static void DrawOnPlane(
+    internal static void DrawOnPlane(
         ImDrawListPtr draw,
         Plane plane,
         Dalamud.Interface.ManagedFontAtlas.IFontHandle font,

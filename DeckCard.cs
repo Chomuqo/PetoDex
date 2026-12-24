@@ -27,7 +27,10 @@ internal static class DeckCard
         int Level,
         int Attack,
         int Defense,
-        string Code);
+        string Code,
+        bool Spell = false,
+        bool Trap = false,
+        bool Fusion = false);
 
     private static readonly Face[] Mocks =
     [
@@ -51,7 +54,10 @@ internal static class DeckCard
             Math.Clamp(card.Level, 1, 8),
             card.Attack,
             card.Defense,
-            "PDX-" + card.Id.ToUpperInvariant());
+            "PDX-" + card.Id.ToUpperInvariant(),
+            card.Spell,
+            card.Trap,
+            card.Fusion);
     }
 
     public static void DrawMockWindow(
@@ -124,78 +130,71 @@ internal static class DeckCard
         IDalamudTextureWrap? portrait,
         int portraitWidth,
         int portraitHeight,
-        CardFonts fonts)
+        CardFonts fonts,
+        float scaleY = -1f,
+        Vector2 tilt = default)
     {
-        scale = Math.Clamp(scale, 0.2f, 1.2f);
-        var size = new Vector2(Width, Height) * scale;
-        var frame = Frame(card.Rarity);
-        draw.AddRectFilled(origin + new Vector2(3f, 5f) * scale, origin + size + new Vector2(3f, 5f) * scale, Color(new Vector4(0f, 0f, 0f, 0.35f)), 8f * scale);
-        draw.AddRectFilled(origin, origin + size, Color(frame.Outer), 8f * scale);
-        draw.AddRectFilled(origin + new Vector2(8f, 8f) * scale, origin + size - new Vector2(8f, 8f) * scale, Color(frame.Inner), 5f * scale);
-        draw.AddRect(origin, origin + size, Color(frame.Edge), 8f * scale, ImDrawFlags.None, Math.Max(1.4f, 2.4f * scale));
-        if (card.Rarity == Rarity.Ultra)
-            draw.AddRect(origin + new Vector2(4f, 4f) * scale, origin + size - new Vector2(4f, 4f) * scale, Color(Rgb(0xF2, 0xC8, 0x88)), 6f * scale, ImDrawFlags.None, Math.Max(1f, 1.4f * scale));
+        scale = Math.Clamp(scale, 0.04f, 1.2f);
+        scaleY = scaleY < 0f ? scale : Math.Clamp(scaleY, 0.04f, 1.2f);
+        var faceScale = Math.Min(scale, scaleY);
+        var width = Width * scale;
+        var height = Height * scaleY;
+        var plane = new CardFace.Plane(origin, width, height, tilt);
+        var frame = card.Trap ? TrapFrame() : card.Spell ? SpellFrame() : card.Fusion ? FusionFrame() : Frame(card.Rarity);
 
-        var nameMin = origin + new Vector2(16f, 16f) * scale;
-        var nameMax = origin + new Vector2(Width - 52f, 48f) * scale;
-        draw.AddRectFilled(nameMin, nameMax, Color(frame.Plate), 3f * scale);
-        draw.AddRect(nameMin, nameMax, Color(frame.Edge), 3f * scale, ImDrawFlags.None, 1f);
-        DrawText(draw, fonts.Name, 20f * scale, card.Name, nameMin + new Vector2(8f, 5f) * scale, frame.NameInk, nameMax.X - nameMin.X - 12f * scale);
+        CardFace.FillRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Outer));
+        CardFace.FillRoundPlane(draw, plane, 8f * faceScale, 5f * faceScale, Color(frame.Inner));
+        CardFace.StrokeRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Edge), Math.Max(1.4f, 2.4f * faceScale));
+        if (card.Rarity == Rarity.Ultra && !card.Spell && !card.Trap && !card.Fusion)
+            CardFace.StrokeRoundPlane(draw, plane, 4f * faceScale, 6f * faceScale, Color(Rgb(0xF2, 0xC8, 0x88)), Math.Max(1f, 1.4f * faceScale));
 
-        var orb = origin + new Vector2(Width - 34f, 32f) * scale;
-        draw.AddCircleFilled(orb, 13f * scale, Color(frame.Orb), 24);
-        draw.AddCircle(orb, 13f * scale, Color(frame.Edge), 24, Math.Max(1f, 1.5f * scale));
-        DrawCentered(draw, fonts.Name, 14f * scale, Attribute(card.TypeLine), orb, frame.NameInk);
+        FillLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 68f) * scale, 32f * scaleY, Color(frame.Plate));
+        StrokeLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 68f) * scale, 32f * scaleY, Color(frame.Edge), 1f);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 20f * faceScale, Clip(fonts.Name, 20f * faceScale, card.Name, (Width - 84f) * scale), new Vector2(24f * scale, 21f * scaleY), frame.NameInk);
 
-        var starY = origin.Y + 56f * scale;
-        var stars = Math.Clamp(card.Level, 1, 8);
-        for (var i = 0; i < stars; i++)
+        var orb = plane.Project((Width - 34f) * scale, 32f * scaleY);
+        var orbScale = plane.Scale((Width - 34f) * scale, 32f * scaleY);
+        draw.AddCircleFilled(orb, 13f * faceScale * orbScale, Color(frame.Orb), 24);
+        draw.AddCircle(orb, 13f * faceScale * orbScale, Color(frame.Edge), 24, Math.Max(1f, 1.5f * faceScale));
+        CardFace.DrawOnPlane(draw, plane, fonts.Name, 14f * faceScale, Attribute(card.TypeLine), new Vector2((Width - 34f) * scale, 25f * scaleY), frame.NameInk);
+
+        if (!card.Spell && !card.Trap)
         {
-            var star = new Vector2(origin.X + (Width - 22f - i * 16f) * scale, starY);
-            DrawCentered(draw, fonts.Body, 13f * scale, "★", star, Rgb(0xE2, 0xB1, 0x3C));
+            var stars = Math.Clamp(card.Level, 1, 8);
+            for (var i = 0; i < stars; i++)
+            {
+                var local = new Vector2((Width - 22f - i * 16f) * scale, 56f * scaleY);
+                DrawStar(draw, plane.Project(local.X, local.Y), 6.2f * faceScale * plane.Scale(local.X, local.Y), Color(Rgb(0xE2, 0xB1, 0x3C)), true);
+            }
         }
 
-        var artMin = origin + new Vector2(28f, 74f) * scale;
-        var artMax = origin + new Vector2(Width - 28f, 292f) * scale;
-        draw.AddRectFilled(artMin, artMax, Color(Rgb(0x1A, 0x14, 0x20)), 2f * scale);
+        var artLocal = new Vector2(28f * scale, 74f * scaleY);
+        var artSize = new Vector2((Width - 56f) * scale, 168f * scaleY);
+        FillLocal(draw, plane, artLocal.X, artLocal.Y, artSize.X, artSize.Y, Color(Rgb(0x1A, 0x14, 0x20)));
         if (portrait != null && portraitWidth > 0 && portraitHeight > 0)
         {
-            CoverUv(portraitWidth, portraitHeight, artMax.X - artMin.X, artMax.Y - artMin.Y, out var uv0, out var uv1);
-            draw.AddImage(portrait.Handle, artMin, artMax, uv0, uv1);
+            CoverUv(portraitWidth, portraitHeight, artSize.X, artSize.Y, out var uv0, out var uv1);
+            CardFace.DrawWarpedImage(draw, plane, portrait.Handle, artLocal, artSize, uv0, uv1, 0xFFFFFFFF);
         }
         else
         {
-            DrawCentered(draw, fonts.Name, 42f * scale, Initial(card.Name), (artMin + artMax) * 0.5f, Rgb(0xF4, 0xEF, 0xE6));
+            CardFace.DrawOnPlane(draw, plane, fonts.Name, 42f * faceScale, Initial(card.Name), artLocal + artSize * 0.5f - new Vector2(0f, 21f * faceScale), Rgb(0xF4, 0xEF, 0xE6));
         }
 
-        draw.AddRect(artMin, artMax, Color(frame.Edge), 2f * scale, ImDrawFlags.None, Math.Max(1.2f, 2f * scale));
+        StrokeLocal(draw, plane, artLocal.X, artLocal.Y, artSize.X, artSize.Y, Color(frame.Edge), Math.Max(1.2f, 2f * faceScale));
 
-        var typeMin = origin + new Vector2(22f, 300f) * scale;
-        var typeMax = origin + new Vector2(Width - 22f, 324f) * scale;
-        draw.AddRectFilled(typeMin, typeMax, Color(frame.Plate), 2f * scale);
-        DrawText(draw, fonts.Body, 14f * scale, "[" + card.TypeLine + "]", typeMin + new Vector2(8f, 4f) * scale, frame.NameInk, typeMax.X - typeMin.X - 12f * scale);
+        FillLocal(draw, plane, 22f * scale, 250f * scaleY, (Width - 44f) * scale, 24f * scaleY, Color(frame.Plate));
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 14f * faceScale, "[" + card.TypeLine + "]", new Vector2(30f * scale, 254f * scaleY), frame.NameInk);
 
-        var textMin = origin + new Vector2(22f, 330f) * scale;
-        var textMax = origin + new Vector2(Width - 22f, 478f) * scale;
-        draw.AddRectFilled(textMin, textMax, Color(frame.Paper), 2f * scale);
-        draw.AddRect(textMin, textMax, Color(frame.Edge), 2f * scale, ImDrawFlags.None, 1f);
-        if (scale >= 0.4f)
-        {
-            DrawWrapped(
-                draw,
-                fonts.Body,
-                13f * scale,
-                card.Text,
-                textMin + new Vector2(8f, 8f) * scale,
-                textMax - new Vector2(8f, 8f) * scale,
-                Rgb(0x2A, 0x1C, 0x14));
-        }
+        FillLocal(draw, plane, 22f * scale, 280f * scaleY, (Width - 44f) * scale, 198f * scaleY, Color(frame.Paper));
+        StrokeLocal(draw, plane, 22f * scale, 280f * scaleY, (Width - 44f) * scale, 198f * scaleY, Color(frame.Edge), 1f);
+        if (faceScale >= 0.4f)
+            DrawWrappedOnPlane(draw, plane, fonts.Body, 12f * faceScale, card.Text, new Vector2(30f * scale, 286f * scaleY), new Vector2((Width - 30f) * scale, 472f * scaleY), Rgb(0x2A, 0x1C, 0x14));
 
-        var statY = origin.Y + 492f * scale;
-        DrawText(draw, fonts.Body, 12f * scale, card.Code, new Vector2(origin.X + 22f * scale, statY), frame.NameInk, 120f * scale);
-        var stats = "ATK/" + card.Attack + "  DEF/" + card.Defense;
-        DrawText(draw, fonts.Name, 14f * scale, stats, new Vector2(origin.X + 150f * scale, statY - 2f * scale), frame.NameInk, 170f * scale);
-        DrawText(draw, fonts.Body, 11f * scale, card.Owner, new Vector2(origin.X + 22f * scale, origin.Y + 512f * scale), frame.SoftInk, 200f * scale);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 12f * faceScale, card.Code, new Vector2(22f * scale, 492f * scaleY), frame.NameInk);
+        var stats = card.Trap ? "TRAP" : card.Spell ? "SPELL" : "ATK/" + card.Attack + "  DEF/" + card.Defense;
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 14f * faceScale, stats, new Vector2(150f * scale, 490f * scaleY), frame.NameInk);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 11f * faceScale, card.Owner, new Vector2(22f * scale, 512f * scaleY), frame.SoftInk);
     }
 
     public static void DrawBack(
@@ -203,34 +202,127 @@ internal static class DeckCard
         Vector2 origin,
         float scale,
         IDalamudTextureWrap? seal,
-        CardFonts fonts)
+        CardFonts fonts,
+        float scaleY = -1f,
+        Vector2 tilt = default)
     {
-        scale = Math.Clamp(scale, 0.2f, 1.2f);
-        var size = new Vector2(Width, Height) * scale;
-        draw.AddRectFilled(origin + new Vector2(3f, 5f) * scale, origin + size + new Vector2(3f, 5f) * scale, Color(new Vector4(0f, 0f, 0f, 0.35f)), 8f * scale);
-        draw.AddRectFilled(origin, origin + size, Color(Rgb(0x1B, 0x12, 0x22)), 8f * scale);
-        draw.AddRectFilled(origin + new Vector2(10f, 10f) * scale, origin + size - new Vector2(10f, 10f) * scale, Color(Rgb(0x2A, 0x1C, 0x32)), 6f * scale);
-        draw.AddRect(origin, origin + size, Color(Rgb(0xC9, 0xA1, 0x5A)), 8f * scale, ImDrawFlags.None, Math.Max(1.6f, 2.6f * scale));
-        draw.AddRect(origin + new Vector2(8f, 8f) * scale, origin + size - new Vector2(8f, 8f) * scale, Color(Rgb(0xF2, 0xC8, 0x88, 0xAA)), 6f * scale, ImDrawFlags.None, 1.2f);
+        scale = Math.Clamp(scale, 0.04f, 1.2f);
+        scaleY = scaleY < 0f ? scale : Math.Clamp(scaleY, 0.04f, 1.2f);
+        var faceScale = Math.Min(scale, scaleY);
+        var width = Width * scale;
+        var height = Height * scaleY;
+        var plane = new CardFace.Plane(origin, width, height, tilt);
 
-        var center = origin + size * 0.5f;
-        draw.AddCircleFilled(center, 92f * scale, Color(Rgb(0x12, 0x0E, 0x17)), 48);
-        draw.AddCircle(center, 92f * scale, Color(Rgb(0xC9, 0xA1, 0x5A)), 48, Math.Max(1.4f, 2.2f * scale));
-        draw.AddCircle(center, 78f * scale, Color(Rgb(0x8D, 0x73, 0x54)), 48, 1.2f);
+        CardFace.FillRoundPlane(draw, plane, 0f, 8f * faceScale, Color(Rgb(0x1B, 0x12, 0x22)));
+        CardFace.FillRoundPlane(draw, plane, 10f * faceScale, 6f * faceScale, Color(Rgb(0x2A, 0x1C, 0x32)));
+        CardFace.StrokeRoundPlane(draw, plane, 0f, 8f * faceScale, Color(Rgb(0xC9, 0xA1, 0x5A)), Math.Max(1.6f, 2.6f * faceScale));
+        CardFace.StrokeRoundPlane(draw, plane, 8f * faceScale, 6f * faceScale, Color(Rgb(0xF2, 0xC8, 0x88, 0xAA)), 1.2f);
+
+        var center = plane.Project(width * 0.5f, height * 0.5f);
+        var ring = plane.Scale(width * 0.5f, height * 0.5f);
+        draw.AddCircleFilled(center, 92f * faceScale * ring, Color(Rgb(0x12, 0x0E, 0x17)), 48);
+        draw.AddCircle(center, 92f * faceScale * ring, Color(Rgb(0xC9, 0xA1, 0x5A)), 48, Math.Max(1.4f, 2.2f * faceScale));
+        draw.AddCircle(center, 78f * faceScale * ring, Color(Rgb(0x8D, 0x73, 0x54)), 48, 1.2f);
 
         if (seal != null)
         {
-            var sealSize = 118f * scale;
-            var sealMin = center - new Vector2(sealSize * 0.5f);
-            draw.AddImage(seal.Handle, sealMin, sealMin + new Vector2(sealSize));
+            var sealSize = 118f * faceScale;
+            CardFace.DrawWarpedImage(
+                draw,
+                plane,
+                seal.Handle,
+                new Vector2(width * 0.5f - sealSize * 0.5f, height * 0.5f - sealSize * 0.5f),
+                new Vector2(sealSize),
+                Vector2.Zero,
+                Vector2.One,
+                0xFFFFFFFF);
         }
         else
         {
-            DrawCentered(draw, fonts.Name, 28f * scale, "PDX", center, Rgb(0xF2, 0xC8, 0x88));
+            CardFace.DrawOnPlane(draw, plane, fonts.Name, 28f * faceScale, "PDX", new Vector2(width * 0.5f, height * 0.5f - 14f * faceScale), Rgb(0xF2, 0xC8, 0x88));
         }
 
-        DrawCentered(draw, fonts.Name, 22f * scale, "PETODEX", center + new Vector2(0f, 118f * scale), Rgb(0xF2, 0xC8, 0x88));
-        DrawCentered(draw, fonts.Body, 13f * scale, "COMPANION", center + new Vector2(0f, 142f * scale), Rgb(0xBE, 0xAA, 0xBA));
+        CardFace.DrawOnPlane(draw, plane, fonts.Name, 22f * faceScale, "PETODEX", new Vector2(width * 0.5f, height * 0.5f + 107f * faceScale), Rgb(0xF2, 0xC8, 0x88));
+        CardFace.DrawOnPlane(draw, plane, fonts.Body, 13f * faceScale, "COMPANION", new Vector2(width * 0.5f, height * 0.5f + 135f * faceScale), Rgb(0xBE, 0xAA, 0xBA));
+    }
+
+    private static void FillLocal(ImDrawListPtr draw, CardFace.Plane plane, float x, float y, float width, float height, uint color)
+    {
+        draw.AddQuadFilled(
+            plane.Project(x, y),
+            plane.Project(x + width, y),
+            plane.Project(x + width, y + height),
+            plane.Project(x, y + height),
+            color);
+    }
+
+    private static void StrokeLocal(ImDrawListPtr draw, CardFace.Plane plane, float x, float y, float width, float height, uint color, float thickness)
+    {
+        draw.AddQuad(
+            plane.Project(x, y),
+            plane.Project(x + width, y),
+            plane.Project(x + width, y + height),
+            plane.Project(x, y + height),
+            color,
+            thickness);
+    }
+
+    private static void DrawWrappedOnPlane(
+        ImDrawListPtr draw,
+        CardFace.Plane plane,
+        Dalamud.Interface.ManagedFontAtlas.IFontHandle font,
+        float size,
+        string text,
+        Vector2 min,
+        Vector2 max,
+        Vector4 color)
+    {
+        var width = Math.Max(8f, max.X - min.X);
+        var drawSize = size;
+        var lines = Wrap(font, drawSize, text, width);
+        var minSize = size * 0.75f;
+        while (drawSize > minSize && !TextFits(lines.Count, drawSize, size, min.Y, max.Y))
+        {
+            drawSize -= Math.Max(0.5f, size / 12f);
+            lines = Wrap(font, drawSize, text, width);
+        }
+
+        var y = min.Y;
+        var step = drawSize + 3f * (drawSize / Math.Max(size, 0.01f));
+        foreach (var line in lines)
+        {
+            if (y + drawSize > max.Y)
+                break;
+            CardFace.DrawOnPlaneLeft(draw, plane, font, drawSize, line, new Vector2(min.X, y), color);
+            y += step;
+        }
+    }
+
+    private static bool TextFits(int lineCount, float drawSize, float baseSize, float minY, float maxY)
+    {
+        if (lineCount <= 0)
+            return true;
+
+        var step = drawSize + 3f * (drawSize / Math.Max(baseSize, 0.01f));
+        var last = minY + (lineCount - 1) * step + drawSize;
+        return last <= maxY;
+    }
+
+    private static string Clip(Dalamud.Interface.ManagedFontAtlas.IFontHandle font, float size, string text, float maxWidth)
+    {
+        if (text.Length == 0)
+            return text;
+
+        using (font.Push())
+        {
+            var shown = text;
+            var scale = size / Math.Max(1f, ImGui.GetFontSize());
+            while (shown.Length > 1 && ImGui.CalcTextSize(shown).X * scale > maxWidth)
+                shown = shown[..^1];
+            if (shown.Length < text.Length && shown.Length > 1)
+                shown = shown[..^1] + "…";
+            return shown;
+        }
     }
 
     public static string Label(Rarity rarity)
@@ -244,6 +336,45 @@ internal static class DeckCard
     }
 
     private readonly record struct Palette(Vector4 Outer, Vector4 Inner, Vector4 Edge, Vector4 Plate, Vector4 Paper, Vector4 NameInk, Vector4 SoftInk, Vector4 Orb);
+
+    private static Palette FusionFrame()
+    {
+        return new Palette(
+            Rgb(0x4A, 0x2A, 0x6E),
+            Rgb(0x8A, 0x5A, 0xB4),
+            Rgb(0xE0, 0xC8, 0xF4),
+            Rgb(0xE8, 0xD6, 0xF4),
+            Rgb(0xF0, 0xE6, 0xF6),
+            Rgb(0x2A, 0x14, 0x3C),
+            Rgb(0x54, 0x34, 0x6A),
+            Rgb(0x9A, 0x62, 0xC4));
+    }
+
+    private static Palette TrapFrame()
+    {
+        return new Palette(
+            Rgb(0x6A, 0x24, 0x58),
+            Rgb(0xB4, 0x4A, 0x96),
+            Rgb(0xF0, 0xC0, 0xE0),
+            Rgb(0xF3, 0xD4, 0xE8),
+            Rgb(0xF6, 0xE6, 0xF0),
+            Rgb(0x3A, 0x12, 0x30),
+            Rgb(0x6A, 0x34, 0x58),
+            Rgb(0xC4, 0x4A, 0x9A));
+    }
+
+    private static Palette SpellFrame()
+    {
+        return new Palette(
+            Rgb(0x1E, 0x5A, 0x48),
+            Rgb(0x3E, 0x9A, 0x78),
+            Rgb(0xB7, 0xE6, 0xC8),
+            Rgb(0xD5, 0xF0, 0xE2),
+            Rgb(0xE7, 0xF4, 0xEC),
+            Rgb(0x12, 0x2C, 0x24),
+            Rgb(0x2E, 0x54, 0x46),
+            Rgb(0x2E, 0x8A, 0x68));
+    }
 
     private static Palette Frame(Rarity rarity)
     {
@@ -277,6 +408,26 @@ internal static class DeckCard
                 Rgb(0x5A, 0x3E, 0x24),
                 Rgb(0xB5, 0x6A, 0x3C)),
         };
+    }
+
+    internal static void DrawStar(ImDrawListPtr draw, Vector2 center, float radius, uint color, bool filled)
+    {
+        var points = new Vector2[10];
+        for (var i = 0; i < 10; i++)
+        {
+            var angle = -MathF.PI * 0.5f + i * MathF.PI / 5f;
+            var reach = (i & 1) == 0 ? radius : radius * 0.42f;
+            points[i] = center + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * reach;
+        }
+
+        if (filled)
+        {
+            for (var i = 0; i < 10; i++)
+                draw.AddTriangleFilled(center, points[i], points[(i + 1) % 10], color);
+        }
+
+        for (var i = 0; i < 10; i++)
+            draw.AddLine(points[i], points[(i + 1) % 10], color, Math.Max(1f, radius * 0.16f));
     }
 
     private static string Attribute(string typeLine)

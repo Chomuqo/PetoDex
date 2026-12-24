@@ -4,7 +4,7 @@ using System.Numerics;
 using System.Text.Json;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures.TextureWraps;
-using PetoDex.V1;
+using PetoDex.V2;
 
 namespace PetoDex;
 
@@ -28,7 +28,7 @@ internal static class CollectionBook
         ref bool open,
         CardFonts fonts,
         IDalamudTextureWrap? seal,
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         IReadOnlyList<Plugin.GalleryFace> faces,
         CompanionUi.DeckView deck,
         JsonElement? profile,
@@ -91,7 +91,7 @@ internal static class CollectionBook
     private static void DrawSpread(
         CardFonts fonts,
         IDalamudTextureWrap? seal,
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         IReadOnlyList<Plugin.GalleryFace> faces,
         CompanionUi.DeckView deck,
         JsonElement? profile,
@@ -153,7 +153,7 @@ internal static class CollectionBook
     private static void DrawDeckPage(
         CardFonts fonts,
         IDalamudTextureWrap? seal,
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         IReadOnlyList<Plugin.GalleryFace> faces,
         CompanionUi.DeckView deck,
         JsonElement? profile,
@@ -306,14 +306,24 @@ internal static class CollectionBook
         }
         else
         {
+            var art = portrait;
+            var artWidth = portraitWidth;
+            var artHeight = portraitHeight;
+            if (DeckArt.TryGet(card.Art, out var custom, out var customWidth, out var customHeight))
+            {
+                art = custom;
+                artWidth = customWidth;
+                artHeight = customHeight;
+            }
+
             DeckCard.DrawFront(
                 draw,
                 pos,
                 PreviewScale,
                 DeckCard.FromDeck(card, owner),
-                portrait,
-                portraitWidth,
-                portraitHeight,
+                art,
+                artWidth,
+                artHeight,
                 fonts);
         }
 

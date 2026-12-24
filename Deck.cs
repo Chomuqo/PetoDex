@@ -17,18 +17,54 @@ internal static class Deck
         int Level = 1,
         int Attack = 0,
         int Defense = 0,
-        string TypeLine = "");
+        string TypeLine = "",
+        string Art = "",
+        bool Spell = false,
+        bool Trap = false,
+        bool Fusion = false);
 
     public static List<Card> Build(JsonElement profile)
     {
+        var assigned = DeckBook.For(profile);
+        if (assigned != null)
+            return Sort(assigned);
+
         if (profile.TryGetProperty("deck", out var deck) && deck.ValueKind == JsonValueKind.Array)
         {
             var custom = Read(deck);
             if (custom.Count > 0)
-                return custom;
+                return Sort(custom);
         }
 
-        return FromCharacter(profile);
+        return Sort(FromCharacter(profile));
+    }
+
+    private static List<Card> Sort(List<Card> cards)
+    {
+        var ordered = new List<Card>(cards.Count);
+        foreach (var card in cards)
+        {
+            var rank = Rank(card);
+            var index = ordered.Count;
+            while (index > 0 && Rank(ordered[index - 1]) > rank)
+                index--;
+            ordered.Insert(index, card);
+        }
+
+        return ordered;
+    }
+
+    private static int Rank(Card card)
+    {
+        if (card.General)
+            return 0;
+        if (card.Fusion)
+            return 2;
+        if (card.Spell)
+            return 3;
+        if (card.Trap)
+            return 4;
+        return 1;
     }
 
     private static List<Card> Read(JsonElement deck)

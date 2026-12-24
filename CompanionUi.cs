@@ -4,7 +4,7 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures.TextureWraps;
-using PetoDex.V1;
+using PetoDex.V2;
 
 namespace PetoDex;
 
@@ -43,7 +43,7 @@ internal static class CompanionUi
         bool paired,
         bool busy,
         ref string code,
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         string? selectedId,
         IReadOnlyList<Binding> bindings,
         string target,
@@ -308,7 +308,7 @@ internal static class CompanionUi
     }
 
     private static void DrawHome(
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         string? selectedId,
         IReadOnlyList<Binding> bindings,
         string target,
@@ -350,7 +350,7 @@ internal static class CompanionUi
     }
 
     private static void DrawCards(
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         string? selectedId,
         string target,
         string selectedName,
@@ -420,7 +420,7 @@ internal static class CompanionUi
     }
 
     private static void DrawBinds(
-        IReadOnlyList<Companion.Summary> cards,
+        IReadOnlyList<CompanionV2.Summary> cards,
         IReadOnlyList<Binding> bindings,
         Action<string, string> onUnbind)
     {
@@ -542,7 +542,7 @@ internal static class CompanionUi
 
     private static void DrawDexTile(
         int index,
-        Companion.Summary card,
+        CompanionV2.Summary card,
         bool selected,
         bool favorite,
         bool seen,
@@ -577,13 +577,13 @@ internal static class CompanionUi
         ImGui.SetCursorScreenPos(pos + new Vector2(width - 32f, 22f));
         if (ImGui.InvisibleButton("##fav-" + id, new Vector2(24f, 24f)))
             onFavorite(id);
-        draw.AddText(pos + new Vector2(width - 28f, 24f), Color(favorite ? Gold : Mute), favorite ? "★" : "☆");
+        DeckCard.DrawStar(draw, pos + new Vector2(width - 20f, 34f), 8f, Color(favorite ? Gold : Mute), favorite);
 
         ImGui.SetCursorScreenPos(pos + new Vector2(0f, height));
         ImGui.Dummy(new Vector2(width, 0f));
     }
 
-    private static void DrawEntry(int index, Companion.Summary card, bool selected, Action<string> onSelect, Action<string> onOpen)
+    private static void DrawEntry(int index, CompanionV2.Summary card, bool selected, Action<string> onSelect, Action<string> onOpen)
     {
         var draw = ImGui.GetWindowDrawList();
         var pos = ImGui.GetCursorScreenPos();
