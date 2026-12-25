@@ -353,6 +353,9 @@ internal sealed class DuelUi
         if (Pick("Kina##" + id, new Vector2(third, height), key == "kina"))
             key = "kina";
         ImGui.SameLine(0f, gap);
+        if (Pick("Vix##" + id, new Vector2(third, height), key == "vix"))
+            key = "vix";
+        ImGui.SameLine(0f, gap);
         if (Pick("Mock##" + id, new Vector2(third, height), key == "mock"))
             key = "mock";
     }
@@ -843,9 +846,9 @@ internal sealed class DuelUi
         var canCast = acting && (tapLand ? Legal(game, "tap", zone: selected!.Uid) : card != null && Legal(game, "cast", hand));
         var canAttack = acting && Legal(game, "beginAttack");
         var canPass = acting && Legal(game, "pass");
-        var canSacrifice = acting && card != null && card.Key is "shia-unleashed" or "kiku-ascendant" && Legal(game, "cast", hand, defense: true);
+        var canSacrifice = acting && card != null && card.Key is "shia-unleashed" or "kiku-ascendant" or "vix-no-holding-back" && Legal(game, "cast", hand, defense: true);
         var canHeart = acting && selected?.Card.Key == "the-heart" && Legal(game, "heart", zone: selected.Uid);
-        var sacrifice = card?.Key == "kiku-ascendant" ? "Sacrifice Kiku" : card?.Key == "shia-unleashed" ? "Sacrifice Blonde and Trashy Pet" : "Sacrifice";
+        var sacrifice = card?.Key == "kiku-ascendant" ? "Sacrifice Kiku" : card?.Key == "shia-unleashed" ? "Sacrifice Blonde and Trashy Pet" : card?.Key == "vix-no-holding-back" ? "Sacrifice Vix, Come On!" : "Sacrifice";
 
         SlotButton(tapLand ? "Tap" : "Cast", SlotWidth("Cast"), height, gap, primary: true, canCast, () =>
         {

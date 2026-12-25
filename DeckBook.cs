@@ -51,6 +51,9 @@ internal static class DeckBook
         new("shia", "shia", Shia),
         new("kiku", "kiku", Kiku),
         new("kina", "nkimi", Kina),
+        new("vix", "vixen", Vix),
+        new("vix", "mrinali", Vix),
+        new("vix", "vix", Vix),
     ];
 
     public static List<Deck.Card>? For(JsonElement profile)
@@ -200,6 +203,32 @@ internal static class DeckBook
             Magic("kina-gobbo", "Little Helper", "Yeah, she's here. If Little Helper leaves play, it ceases to exist.\n\"Don't worry. She's helping.\"", DeckCard.Rarity.Common, "", true, 1, 1, "Token Creature Pet", "kina-gobbo"),
             Magic("kina-still", "The Holdout", "She's not moving. If The Holdout leaves play, it ceases to exist.\n\"Someone has to stay.\"", DeckCard.Rarity.Common, "", true, 1, 2, "Token Creature Pet", "kina-still"),
             Magic("kina-ginger", "The Other One", "Mm. Fine. If The Other One leaves play, it ceases to exist.\n\"Which one? Yes.\"", DeckCard.Rarity.Common, "", true, 2, 1, "Token Creature Pet", "kina-ginger"),
+        ];
+    }
+
+    private static List<Deck.Card> Vix(JsonElement profile)
+    {
+        var name = FaceName(profile);
+        if (name.Length == 0)
+            name = "Vix";
+
+        return
+        [
+            Card("general", name, Join(
+                name,
+                Text(profile, "kind"),
+                Text(profile, "title"),
+                Text(profile, "rarity")), true, DeckCard.Rarity.Common, 1, 0, 0, "General"),
+            Land("bonfire", "Bonfire", "Impulse", "land-bonfire", "She was already halfway there."),
+            Land("estate", "Estate", "Authority", "land-estate", "Come in. Stay a while. Then stay longer."),
+            Magic("vix-come-on", "Vix, Come On!", "When Vix, Come On! comes into play, she deals 1 damage to target opponent.\n\"Oh, you're here! This is going to be fun!\"", DeckCard.Rarity.Ultra, "{1PA}", true, 2, 3, "Summon", "vix-come-on"),
+            Magic("vix-bring-a-friend", "Bring a Friend", "When Bring a Friend comes into play, it deals 1 damage to target opponent.\n\"There's room for one more!\"", DeckCard.Rarity.Common, "{P}", true, 2, 1, "Summon", "vix-bring-a-friend"),
+            Magic("vix-right-now", "Right Now!", "Right Now! deals 3 damage to target opponent.\n\"Come on, come on!\"", DeckCard.Rarity.Rare, "{P}", false, 0, 0, "Instant", "vix-right-now", spell: true),
+            Magic("vix-got-carried-away", "Got Carried Away", "Got Carried Away deals 3 damage to target opponent. You lose 1 life.\n\"Okay, maybe I overdid it.\"", DeckCard.Rarity.Common, "{A}", false, 0, 0, "Sorcery", "vix-got-carried-away", spell: true),
+            Magic("vix-excuse-me", "Excuse Me!", "Excuse Me! deals 3 damage to target Summon an opponent controls.\n\"Just need to get past you!\"", DeckCard.Rarity.Rare, "{1P}", false, 0, 0, "Instant", "vix-excuse-me", spell: true),
+            Magic("vix-totally-worth-it", "Totally Worth It", "Totally Worth It deals 4 damage to target opponent. You may pay 3 life. If you do, it deals 6 damage instead.\n\"I regret nothing!\"", DeckCard.Rarity.Rare, "{1A}", false, 0, 0, "Sorcery", "vix-totally-worth-it", spell: true),
+            Magic("vix-again", "Again!", "At the beginning of your upkeep, Again! deals 1 damage to target opponent.\n\"That was fun! Let's do it again!\"", DeckCard.Rarity.Rare, "{1PA}", false, 0, 0, "Enchantment", "vix-again", spell: true),
+            Magic("vix-no-holding-back", "Vix, No Holding Back", "You may cast Vix, No Holding Back by sacrificing a Summon named Vix, Come On! When she comes into play, she deals 3 damage to target opponent.\n\"If we're doing this, we're doing it properly!\"", DeckCard.Rarity.Ultra, "{2PA}", true, 4, 3, "Summon", "vix-no-holding-back"),
         ];
     }
 

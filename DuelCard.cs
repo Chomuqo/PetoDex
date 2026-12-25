@@ -137,6 +137,8 @@ internal static class DuelDeck
             return "kiku";
         if (string.Equals(key, "kina", StringComparison.OrdinalIgnoreCase) && HasCards("kina"))
             return "kina";
+        if (string.Equals(key, "vix", StringComparison.OrdinalIgnoreCase) && HasCards("vix"))
+            return "vix";
         return "shia";
     }
 
@@ -152,6 +154,7 @@ internal static class DuelDeck
         var named = string.Equals(key, "cecilia", StringComparison.OrdinalIgnoreCase) ? "cecilia"
             : string.Equals(key, "kiku", StringComparison.OrdinalIgnoreCase) ? "kiku"
             : string.Equals(key, "kina", StringComparison.OrdinalIgnoreCase) ? "kina"
+            : string.Equals(key, "vix", StringComparison.OrdinalIgnoreCase) ? "vix"
             : "shia";
         var loadout = Named(named);
         return loadout.Main.Count > 0 ? loadout : Named("shia");
@@ -164,6 +167,7 @@ internal static class DuelDeck
             "cecilia" => Build("Cecilia", Cecilia()),
             "kiku" => Build("Kiku", Kiku()),
             "kina" => Build("Kina", Kina()),
+            "vix" => Build("Vix", Vix()),
             _ => Build("Shia", Shia()),
         };
     }
@@ -286,6 +290,22 @@ internal static class DuelDeck
         Add(cards, Spell("i-remain", "Until It's Done", "Enchantment", DuelKind.Enchantment, Cost(1, white: 1), "At the beginning of your upkeep, create a 1/2 token named The Holdout.\n\"There's still work to do.\"", "kina-i-remain", DeckCard.Rarity.Rare, magic: true, owner: "Kina"), 2);
         Add(cards, Spell("not-yet", "Not So Fast", "Instant", DuelKind.Instant, Cost(white: 1), "Target Summon you control gets +0/+3 until end of turn.\n\"I wouldn't count that out just yet.\"", "kina-not-yet", DeckCard.Rarity.Common, magic: true, owner: "Kina"), 2);
         Add(cards, Spell("left-and-right", "Triple Coverage", "Sorcery", DuelKind.Sorcery, Cost(2, white: 1, green: 1), "Create a 2/1 token named The Other One and two 1/1 Little Helper tokens. If you control a Summon named Kina, Ever at Hand, those tokens get +1/+1 until end of turn.\n\"Three. Close enough.\"", "kina-left-and-right", DeckCard.Rarity.Rare, magic: true, owner: "Kina"), 2);
+        return cards;
+    }
+
+    private static List<DuelCard> Vix()
+    {
+        var cards = new List<DuelCard>();
+        Add(cards, Land("bonfire", "Bonfire", ManaColor.Red, "vix", "She was already halfway there."), 11);
+        Add(cards, Land("estate", "Estate", ManaColor.Black, "vix", "Come in. Stay a while. Then stay longer."), 11);
+        Add(cards, Creature("vix-come-on", "Vix, Come On!", "Summon", Cost(1, black: 1, red: 1), 2, 3, "When Vix, Come On! comes into play, she deals 1 damage to target opponent.\n\"Oh, you're here! This is going to be fun!\"", "vix-come-on", DeckCard.Rarity.Ultra, magic: true, owner: "Vix"), 3);
+        Add(cards, Creature("vix-bring-a-friend", "Bring a Friend", "Summon", Cost(red: 1), 2, 1, "When Bring a Friend comes into play, it deals 1 damage to target opponent.\n\"There's room for one more!\"", "vix-bring-a-friend", DeckCard.Rarity.Common, magic: true, owner: "Vix"), 3);
+        Add(cards, Spell("vix-right-now", "Right Now!", "Instant", DuelKind.Instant, Cost(red: 1), "Right Now! deals 3 damage to target opponent.\n\"Come on, come on!\"", "vix-right-now", DeckCard.Rarity.Rare, magic: true, owner: "Vix"), 3);
+        Add(cards, Spell("vix-got-carried-away", "Got Carried Away", "Sorcery", DuelKind.Sorcery, Cost(black: 1), "Got Carried Away deals 3 damage to target opponent. You lose 1 life.\n\"Okay, maybe I overdid it.\"", "vix-got-carried-away", DeckCard.Rarity.Common, magic: true, owner: "Vix"), 2);
+        Add(cards, Spell("vix-excuse-me", "Excuse Me!", "Instant", DuelKind.Instant, Cost(1, red: 1), "Excuse Me! deals 3 damage to target Summon an opponent controls.\n\"Just need to get past you!\"", "vix-excuse-me", DeckCard.Rarity.Rare, magic: true, owner: "Vix"), 2);
+        Add(cards, Spell("vix-totally-worth-it", "Totally Worth It", "Sorcery", DuelKind.Sorcery, Cost(1, black: 1), "Totally Worth It deals 4 damage to target opponent. You may pay 3 life. If you do, it deals 6 damage instead.\n\"I regret nothing!\"", "vix-totally-worth-it", DeckCard.Rarity.Rare, magic: true, owner: "Vix"), 2);
+        Add(cards, Spell("vix-again", "Again!", "Enchantment", DuelKind.Enchantment, Cost(1, black: 1, red: 1), "At the beginning of your upkeep, Again! deals 1 damage to target opponent.\n\"That was fun! Let's do it again!\"", "vix-again", DeckCard.Rarity.Rare, magic: true, owner: "Vix"), 2);
+        Add(cards, Creature("vix-no-holding-back", "Vix, No Holding Back", "Summon", Cost(2, black: 1, red: 1), 4, 3, "You may cast Vix, No Holding Back by sacrificing a Summon named Vix, Come On! When she comes into play, she deals 3 damage to target opponent.\n\"If we're doing this, we're doing it properly!\"", "vix-no-holding-back", DeckCard.Rarity.Ultra, magic: true, owner: "Vix"), 2);
         return cards;
     }
 

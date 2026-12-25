@@ -349,12 +349,14 @@ internal sealed class DuelMatch
             return Fail(card.Title + " cannot be cast now.");
         if (card.Key == "i-told-you-so" && waiting == null && Stack.Count == 0)
             return Fail("I Told you so needs a spell to interrupt.");
-        if (alt && card.Key is not "shia-unleashed" and not "kiku-ascendant")
+        if (alt && card.Key is not "shia-unleashed" and not "kiku-ascendant" and not "vix-no-holding-back")
             return Fail("That card has no alternate cost.");
         if (alt && card.Key == "shia-unleashed" && !CanAltUnleashed(seat))
             return Fail("You need Blonde and Trashy Pet in play.");
         if (alt && card.Key == "kiku-ascendant" && !CanAltAscendant(seat))
             return Fail("You need Kiku in play.");
+        if (alt && card.Key == "vix-no-holding-back" && !CanAltVix(seat))
+            return Fail("You need Vix, Come On! in play.");
         if (!alt && !CanPay(seat, card.Cost))
             return Fail("You cannot pay " + card.Cost.Words() + ".");
         if (NeedsTarget(card) && TargetsFor(seat, card).Count == 0)
@@ -588,33 +590,41 @@ internal sealed class DuelMatch
         var card = pendingCard;
         var hand = pendingHand;
         var alt = pendingAlt;
-        if (card.Key == "hurty-fangy" && Prompt == null && !paidLife && targetUid >= 0)
+        if ((card.Key is "hurty-fangy" or "vix-totally-worth-it") && Prompt == null && !paidLife && targetUid >= 0)
         {
-            pendingTarget = targetUid;
-            Prompt = new DuelPrompt
+            var worth = card.Key == "vix-totally-worth-it";
+            var lifeCost = worth ? 3 : 2;
+            if (Sides[seat].Life > lifeCost)
             {
-                Seat = seat,
-                Text = "Pay 2 life so Hurty Fangy deals 4?",
-                Choices =
-                [
-                    new DuelChoice { Id = "life", Label = "Pay 2 life" },
-                    new DuelChoice { Id = "nolife", Label = "Deal 3" },
-                ],
-            };
-            return true;
+                pendingTarget = targetUid;
+                Prompt = new DuelPrompt
+                {
+                    Seat = seat,
+                    Text = worth ? "Pay 3 life so Totally Worth It deals 6?" : "Pay 2 life so Hurty Fangy deals 4?",
+                    Choices =
+                    [
+                        new DuelChoice { Id = "life", Label = worth ? "Pay 3 life" : "Pay 2 life" },
+                        new DuelChoice { Id = "nolife", Label = worth ? "Deal 4" : "Deal 3" },
+                    ],
+                };
+                return true;
+            }
         }
 
         if (hand < 0 || hand >= Sides[seat].Hand.Count || !ReferenceEquals(Sides[seat].Hand[hand], card))
             return Fail("That spell left your hand.");
         if (paidLife)
         {
-            if (Sides[seat].Life <= 2)
-                return Fail("You cannot pay 2 life.");
-            Sides[seat].Life -= 2;
+            var lifeCost = card.Key == "vix-totally-worth-it" ? 3 : 2;
+            if (Sides[seat].Life <= lifeCost)
+                return Fail("You cannot pay " + lifeCost + " life.");
+            Sides[seat].Life -= lifeCost;
         }
 
         if (alt && card.Key == "kiku-ascendant")
             SacrificeOne(seat, "Kiku");
+        else if (alt && card.Key == "vix-no-holding-back")
+            SacrificeOne(seat, "Vix, Come On!");
         else if (alt)
             SacrificeNamed(seat, "Blonde", "Trashy Pet");
         else if (!Pay(seat, card.Cost))
@@ -730,6 +740,40 @@ internal sealed class DuelMatch
                 Sides[1 - item.Seat].Life -= item.PaidLife ? 4 : 3;
                 Sides[item.Seat].Grave.Add(item.Card);
                 Note("Hurty Fangy deals " + (item.PaidLife ? 4 : 3) + " damage.");
+                CheckLife();
+                break;
+            case "vix-come-on":
+                Enter(item.Seat, item.Card, sick: true);
+                BurnOpponent(item.Seat, 1, item.Card.Title);
+                break;
+            case "vix-bring-a-friend":
+                Enter(item.Seat, item.Card, sick: true);
+                BurnOpponent(item.Seat, 1, item.Card.Title);
+                break;
+            case "vix-no-holding-back":
+                Enter(item.Seat, item.Card, sick: true);
+                BurnOpponent(item.Seat, 3, item.Card.Title);
+                break;
+            case "vix-right-now":
+                BurnOpponent(item.Seat, 3, item.Card.Title);
+                Sides[item.Seat].Grave.Add(item.Card);
+                break;
+            case "vix-got-carried-away":
+                BurnOpponent(item.Seat, 3, item.Card.Title);
+                Sides[item.Seat].Life -= 1;
+                Note(Sides[item.Seat].Name + " loses 1 life.");
+                Sides[item.Seat].Grave.Add(item.Card);
+                CheckLife();
+                break;
+            case "vix-totally-worth-it":
+                BurnOpponent(item.Seat, item.PaidLife ? 6 : 4, item.Card.Title);
+                Sides[item.Seat].Grave.Add(item.Card);
+                break;
+            case "vix-excuse-me":
+                ResolveExcuseMe(item);
+                break;
+            case "vix-again":
+                Enter(item.Seat, item.Card, sick: false);
                 break;
             case "mock-spark":
             case "mock-jab":
@@ -918,6 +962,10 @@ internal sealed class DuelMatch
         var remains = side.Field.Count(piece => piece.Card.Key == "i-remain");
         if (remains > 0)
             CreateToken(seat, DuelDeck.Still(), remains);
+
+        var again = side.Field.Count(piece => piece.Card.Key == "vix-again");
+        if (again > 0 && Winner == null && !DrawGame)
+            BurnOpponent(seat, again, "Again!");
 
         GivePriority(seat);
     }
@@ -1295,12 +1343,12 @@ internal sealed class DuelMatch
         return seat == Turn && Phase == DuelPhase.Main && Stack.Count == 0 && waiting == null;
     }
 
-    private bool NeedsTarget(DuelCard card) => card.Key is "the-shank" or "finger-snap" or "hurty-fangy" or "contingency-plan" or "mock-spark" or "mock-jab" or "first-step" or "earn-it" or "outgrow" or "not-yet";
+    private bool NeedsTarget(DuelCard card) => card.Key is "the-shank" or "finger-snap" or "hurty-fangy" or "contingency-plan" or "mock-spark" or "mock-jab" or "first-step" or "earn-it" or "outgrow" or "not-yet" or "vix-right-now" or "vix-got-carried-away" or "vix-totally-worth-it" or "vix-excuse-me";
 
     private List<DuelChoice> TargetsFor(int seat, DuelCard card)
     {
         var choices = new List<DuelChoice>();
-        if (card.Key is "hurty-fangy" or "mock-spark" or "mock-jab")
+        if (card.Key is "hurty-fangy" or "mock-spark" or "mock-jab" or "vix-right-now" or "vix-got-carried-away" or "vix-totally-worth-it")
         {
             choices.Add(new DuelChoice { Id = "target:" + (1000 + 1 - seat), Label = Sides[1 - seat].Name });
             return choices;
@@ -1324,6 +1372,8 @@ internal sealed class DuelMatch
             if (card.Key == "the-shank" && piece.Card.Kind == DuelKind.Creature && piece.EnteredThisTurn)
                 choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
             if (card.Key == "finger-snap" && piece.Card.Pet && piece.Controller != seat)
+                choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
+            if (card.Key == "vix-excuse-me" && piece.Card.Kind == DuelKind.Creature && piece.Controller != seat)
                 choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
             if (card.Key is "first-step" or "earn-it" or "outgrow" or "not-yet" && piece.Card.Kind == DuelKind.Creature && piece.Controller == seat)
                 choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
@@ -1414,6 +1464,30 @@ internal sealed class DuelMatch
     private bool CanAltAscendant(int seat)
     {
         return Sides[seat].Field.Any(piece => piece.Card.Title == "Kiku");
+    }
+
+    private bool CanAltVix(int seat)
+    {
+        return Sides[seat].Field.Any(piece => piece.Card.Title == "Vix, Come On!");
+    }
+
+    private void BurnOpponent(int seat, int amount, string title)
+    {
+        Sides[1 - seat].Life -= amount;
+        Note(title + " deals " + amount + " damage.");
+        CheckLife();
+    }
+
+    private void ResolveExcuseMe(StackItem item)
+    {
+        var target = Find(item.TargetUid);
+        if (target != null && target.Controller != item.Seat && target.Card.Kind == DuelKind.Creature && !target.UntargetableUntilEnd)
+        {
+            target.Damage += 3;
+            Note(item.Card.Title + " deals 3 damage to " + target.Card.Title + ".");
+        }
+
+        Sides[item.Seat].Grave.Add(item.Card);
     }
 
     private void SacrificeOne(int seat, string title)

@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.8.2.0</Version>
+    <Version>0.8.3.0</Version>
     <Author>Shia</Author>
     <Name>PetoDex</Name>
     <Punchline>PetoDex cards, collection, and paired duels.</Punchline>
@@ -14,51 +14,59 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <EmbeddedResource Include="seal.webp" />
-    <EmbeddedResource Include="cecilia-privilege.jpg" />
-    <EmbeddedResource Include="cecilia-hurty-fangy.jpg" />
-    <EmbeddedResource Include="cecilia-finger-snap.jpg" />
-    <EmbeddedResource Include="cecilia-mistress-time.jpg" />
-    <EmbeddedResource Include="cecilia-behave.jpg" />
-    <EmbeddedResource Include="cecilia-the-heart.jpg" />
-    <EmbeddedResource Include="cecilia-nuris-furry.jpg" />
-    <EmbeddedResource Include="cecilia-loyal-pet.jpg" />
-    <EmbeddedResource Include="cecilia-spoiled-pet.jpg" />
-    <EmbeddedResource Include="cecilia-grouchy-pet.jpg" />
-    <EmbeddedResource Include="shia-i-told-you-so.jpg" />
-    <EmbeddedResource Include="shia-benevolent-micromanagement.jpg" />
-    <EmbeddedResource Include="shia-contingency-plan.jpg" />
-    <EmbeddedResource Include="shia-blonde.jpg" />
-    <EmbeddedResource Include="shia-trashy-pet.jpg" />
-    <EmbeddedResource Include="shia-the-shank.jpg" />
-    <EmbeddedResource Include="shia-unleashed.jpg" />
-    <EmbeddedResource Include="kiku.jpg" />
-    <EmbeddedResource Include="kiku-apprentice.jpg" />
-    <EmbeddedResource Include="kiku-ascendant.jpg" />
-    <EmbeddedResource Include="kiku-first-step.jpg" />
-    <EmbeddedResource Include="kiku-higher-standard.jpg" />
-    <EmbeddedResource Include="kiku-outgrow.jpg" />
-    <EmbeddedResource Include="kiku-earn-it.jpg" />
-    <EmbeddedResource Include="kina.jpg" />
-    <EmbeddedResource Include="kina-ive-got-it.jpg" />
-    <EmbeddedResource Include="kina-stay-close.jpg" />
-    <EmbeddedResource Include="kina-im-here.jpg" />
-    <EmbeddedResource Include="kina-i-remain.jpg" />
-    <EmbeddedResource Include="kina-not-yet.jpg" />
-    <EmbeddedResource Include="kina-left-and-right.jpg" />
-    <EmbeddedResource Include="kina-already.jpg" />
-    <EmbeddedResource Include="kina-on-it.jpg" />
-    <EmbeddedResource Include="kina-gobbo.jpg" />
-    <EmbeddedResource Include="kina-still.jpg" />
-    <EmbeddedResource Include="kina-ginger.jpg" />
-    <EmbeddedResource Include="land-sanctuary.jpg" />
-    <EmbeddedResource Include="land-crossroads.jpg" />
-    <EmbeddedResource Include="land-bonfire.jpg" />
-    <EmbeddedResource Include="land-homestead.jpg" />
-    <EmbeddedResource Include="land-estate.jpg" />
-    <EmbeddedResource Include="essence-devotion.png" />
-    <EmbeddedResource Include="essence-independence.png" />
-    <EmbeddedResource Include="essence-impulse.png" />
-    <EmbeddedResource Include="essence-kinship.png" />
-    <EmbeddedResource Include="essence-authority.png" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-privilege.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-hurty-fangy.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-finger-snap.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-mistress-time.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-behave.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-the-heart.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-nuris-furry.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-loyal-pet.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-spoiled-pet.jpg" />
+    <EmbeddedResource Include="Art\Cecilia\cecilia-grouchy-pet.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-i-told-you-so.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-benevolent-micromanagement.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-contingency-plan.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-blonde.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-trashy-pet.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-the-shank.jpg" />
+    <EmbeddedResource Include="Art\Shia\shia-unleashed.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku-apprentice.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku-ascendant.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku-first-step.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku-higher-standard.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku-outgrow.jpg" />
+    <EmbeddedResource Include="Art\Kiku\kiku-earn-it.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-ive-got-it.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-stay-close.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-im-here.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-i-remain.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-not-yet.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-left-and-right.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-already.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-on-it.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-gobbo.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-still.jpg" />
+    <EmbeddedResource Include="Art\Kina\kina-ginger.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-come-on.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-bring-a-friend.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-right-now.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-got-carried-away.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-excuse-me.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-totally-worth-it.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-again.jpg" />
+    <EmbeddedResource Include="Art\Vix\vix-no-holding-back.jpg" />
+    <EmbeddedResource Include="Art\Lands\land-sanctuary.jpg" />
+    <EmbeddedResource Include="Art\Lands\land-crossroads.jpg" />
+    <EmbeddedResource Include="Art\Lands\land-bonfire.jpg" />
+    <EmbeddedResource Include="Art\Lands\land-homestead.jpg" />
+    <EmbeddedResource Include="Art\Lands\land-estate.jpg" />
+    <EmbeddedResource Include="Art\Essence\essence-devotion.png" />
+    <EmbeddedResource Include="Art\Essence\essence-independence.png" />
+    <EmbeddedResource Include="Art\Essence\essence-impulse.png" />
+    <EmbeddedResource Include="Art\Essence\essence-kinship.png" />
+    <EmbeddedResource Include="Art\Essence\essence-authority.png" />
   </ItemGroup>
 </Project>

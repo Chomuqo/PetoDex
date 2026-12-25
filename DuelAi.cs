@@ -94,7 +94,7 @@ internal static class DuelAi
                 continue;
             if (card.Key == "behave" && match.Phase != DuelPhase.Damage)
                 continue;
-            if (card.Key is not "behave" and not "mock-jab" && match.Stack.Count == 0 && match.Phase is not DuelPhase.AttackEffects and not DuelPhase.BlockEffects)
+            if (card.Key is not "behave" and not "mock-jab" and not "vix-right-now" and not "vix-excuse-me" && match.Stack.Count == 0 && match.Phase is not DuelPhase.AttackEffects and not DuelPhase.BlockEffects)
                 continue;
             if (match.Cast(1, i))
                 return true;
