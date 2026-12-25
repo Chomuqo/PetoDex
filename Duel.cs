@@ -96,6 +96,7 @@ internal sealed class DuelMatch
     private StackItem? waiting;
     private int pendingCombat;
     private int spoiledLife;
+    private bool quietPass;
 
     public DuelSide[] Sides { get; }
     public int Turn { get; private set; }
@@ -176,6 +177,8 @@ internal sealed class DuelMatch
             toughness += 1;
         if (piece.Card.Pet && HasOtherHeart(piece))
             toughness += 1;
+        if (piece.Card.Token)
+            toughness += KinaCount(piece.Controller);
         return toughness;
     }
 
@@ -258,7 +261,7 @@ internal sealed class DuelMatch
         if (alt && card.Key == "kiku-ascendant" && !CanAltAscendant(seat))
             return Fail("You need Kiku in play.");
         if (!alt && !CanPay(seat, card.Cost))
-            return Fail("You cannot pay " + card.Cost.Text() + ".");
+            return Fail("You cannot pay " + card.Cost.Words() + ".");
 
         pending = "cast";
         pendingCard = card;
@@ -365,10 +368,12 @@ internal sealed class DuelMatch
             return Fail("Your opponent has the chance to act.");
 
         passes++;
-        Note(Sides[seat].Name + " passes.");
+        if (!quietPass)
+            Note(Sides[seat].Name + " passes.");
         if (passes < 2)
         {
             Priority = 1 - seat;
+            SkipIdle();
             return true;
         }
 
@@ -428,6 +433,14 @@ internal sealed class DuelMatch
         if (choice.StartsWith("discard:", StringComparison.Ordinal) && int.TryParse(choice["discard:".Length..], out var discard))
             return Discard(seat, discard);
 
+        if (choice is "blonde:yes" or "blonde:no")
+        {
+            Prompt = null;
+            if (choice == "blonde:yes")
+                UseBlonde(seat);
+            return true;
+        }
+
         return Fail("That choice does nothing.");
     }
 
@@ -468,6 +481,7 @@ internal sealed class DuelMatch
         Note(side.Name + " returns " + pets.Count + " Pet cards with The Heart.");
         Priority = 1 - seat;
         passes = 0;
+        SkipIdle();
         return true;
     }
 
@@ -542,6 +556,7 @@ internal sealed class DuelMatch
         passes = 0;
         Priority = 1 - seat;
         BuryDead();
+        SkipIdle();
     }
 
     private void ResolveInterrupt(StackItem item)
@@ -560,9 +575,26 @@ internal sealed class DuelMatch
         var target = Find(spell.TargetUid);
         if (blonde == null || target == null || target.Controller != seat)
             return;
+        Prompt = new DuelPrompt
+        {
+            Seat = seat,
+            Text = "Blonde may counter " + spell.Card.Title + ".",
+            Choices =
+            [
+                new DuelChoice { Id = "blonde:yes", Label = "Counter " + spell.Card.Title },
+                new DuelChoice { Id = "blonde:no", Label = "Let it resolve" },
+            ],
+        };
+    }
+
+    private void UseBlonde(int seat)
+    {
+        var blonde = Sides[seat].Field.FirstOrDefault(piece => piece.Card.Key == "blonde" && !piece.BlondeUsed);
+        if (blonde == null || waiting == null || waiting.Countered)
+            return;
         blonde.BlondeUsed = true;
-        spell.Countered = true;
-        Note("Blonde counters " + spell.Card.Title + ".");
+        waiting.Countered = true;
+        Note("Blonde counters " + waiting.Card.Title + ".");
     }
 
     private void Settle(StackItem item)
@@ -652,6 +684,24 @@ internal sealed class DuelMatch
             case "outgrow":
                 ResolveOutgrow(item);
                 break;
+            case "ive-got-it":
+                Enter(item.Seat, item.Card, sick: true);
+                CreateToken(item.Seat, DuelDeck.OnIt(), 1);
+                break;
+            case "stay-close":
+                CreateToken(item.Seat, DuelDeck.Gobbo(), 2);
+                Sides[item.Seat].Grave.Add(item.Card);
+                break;
+            case "im-here":
+                CreateToken(item.Seat, DuelDeck.Already(), 1);
+                Sides[item.Seat].Grave.Add(item.Card);
+                break;
+            case "left-and-right":
+                ResolveLeftAndRight(item);
+                break;
+            case "not-yet":
+                ResolvePump(item, 0, 3);
+                break;
             default:
                 if (item.Card.Permanent)
                     Enter(item.Seat, item.Card, sick: item.Card.Kind == DuelKind.Creature);
@@ -696,12 +746,14 @@ internal sealed class DuelMatch
         var target = Find(item.TargetUid);
         if (target != null && target.Card.Pet && target.Controller != item.Seat && !target.UntargetableUntilEnd)
         {
-            Sides[target.Controller].Field.Remove(target);
+            foreach (var side in Sides)
+                side.Field.Remove(target);
             target.Controller = item.Seat;
             target.Sick = true;
             target.Attacking = false;
             target.Blocking = -1;
-            Sides[item.Seat].Field.Add(target);
+            if (!Sides[item.Seat].Field.Contains(target))
+                Sides[item.Seat].Field.Add(target);
             Note(Sides[item.Seat].Name + " gains control of " + target.Card.Title + ".");
         }
 
@@ -767,6 +819,10 @@ internal sealed class DuelMatch
             }
         }
 
+        var remains = side.Field.Count(piece => piece.Card.Key == "i-remain");
+        if (remains > 0)
+            CreateToken(seat, DuelDeck.Still(), remains);
+
         GivePriority(seat);
     }
 
@@ -817,8 +873,15 @@ internal sealed class DuelMatch
                 if (Phase == DuelPhase.AttackEffects)
                 {
                     Phase = DuelPhase.Blockers;
-                    declaring = true;
                     Priority = 1 - Turn;
+                    if (!Sides[1 - Turn].Field.Any(piece => piece.Card.Kind == DuelKind.Creature && !piece.Tapped))
+                    {
+                        Note("No defenders.");
+                        ConfirmBlockers(1 - Turn);
+                        break;
+                    }
+
+                    declaring = true;
                     Note("Assign defenders.");
                     break;
                 }
@@ -1046,8 +1109,13 @@ internal sealed class DuelMatch
         var side = Sides[piece.Controller];
         if (!side.Field.Remove(piece))
             return;
-        side.Grave.Add(piece.Card);
-        Note(piece.Card.Title + " is buried.");
+        if (piece.Card.Token)
+            Note(piece.Card.Title + " ceases to exist.");
+        else
+        {
+            side.Grave.Add(piece.Card);
+            Note(piece.Card.Title + " is buried.");
+        }
         if (piece.Card.Key == "trashy-pet")
             side.ReturnTrashy = true;
         foreach (var other in Sides.SelectMany(item => item.Field))
@@ -1084,6 +1152,40 @@ internal sealed class DuelMatch
         declaring = false;
         Priority = seat;
         passes = 0;
+        SkipIdle();
+    }
+
+    private void SkipIdle()
+    {
+        var guard = 0;
+        while (guard++ < 8
+            && Winner == null
+            && !DrawGame
+            && Prompt == null
+            && !declaring
+            && Priority != Turn
+            && !HasResponse(Priority))
+        {
+            quietPass = true;
+            var passed = Pass(Priority);
+            quietPass = false;
+            if (!passed)
+                break;
+        }
+    }
+
+    private bool HasResponse(int seat)
+    {
+        if (Priority != seat || Prompt != null || declaring)
+            return true;
+
+        for (var i = 0; i < Sides[seat].Hand.Count; i++)
+        {
+            if (Sides[seat].Hand[i].Fast && CanCastNow(seat, i))
+                return true;
+        }
+
+        return false;
     }
 
     private bool CanCastTiming(int seat, DuelCard card)
@@ -1097,7 +1199,7 @@ internal sealed class DuelMatch
         return seat == Turn && Phase == DuelPhase.Main && Stack.Count == 0 && waiting == null;
     }
 
-    private bool NeedsTarget(DuelCard card) => card.Key is "the-shank" or "finger-snap" or "hurty-fangy" or "contingency-plan" or "mock-spark" or "mock-jab" or "first-step" or "earn-it" or "outgrow";
+    private bool NeedsTarget(DuelCard card) => card.Key is "the-shank" or "finger-snap" or "hurty-fangy" or "contingency-plan" or "mock-spark" or "mock-jab" or "first-step" or "earn-it" or "outgrow" or "not-yet";
 
     private List<DuelChoice> TargetsFor(int seat, DuelCard card)
     {
@@ -1127,7 +1229,7 @@ internal sealed class DuelMatch
                 choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
             if (card.Key == "finger-snap" && piece.Card.Pet && piece.Controller != seat)
                 choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
-            if (card.Key is "first-step" or "earn-it" or "outgrow" && piece.Card.Kind == DuelKind.Creature && piece.Controller == seat)
+            if (card.Key is "first-step" or "earn-it" or "outgrow" or "not-yet" && piece.Card.Kind == DuelKind.Creature && piece.Controller == seat)
                 choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
         }
 
@@ -1317,6 +1419,39 @@ internal sealed class DuelMatch
     }
 
     private bool HasFixer(int seat) => Sides[seat].Field.Any(piece => piece.Card.Key == "benevolent-micromanagement");
+
+    private bool HasKina(int seat) => KinaCount(seat) > 0;
+
+    private int KinaCount(int seat) => Sides[seat].Field.Count(piece => piece.Card.Key == "kina");
+
+    private void CreateToken(int seat, DuelCard token, int count)
+    {
+        for (var i = 0; i < count; i++)
+            Enter(seat, DuelDeck.TokenByKey(token.Key) ?? token, sick: true);
+        if (count == 1)
+            Note(Sides[seat].Name + " creates a " + token.Title + " token.");
+        else if (count > 1)
+            Note(Sides[seat].Name + " creates " + count + " " + token.Title + " tokens.");
+    }
+
+    private void ResolveLeftAndRight(StackItem item)
+    {
+        var before = Sides[item.Seat].Field.Select(piece => piece.Uid).ToHashSet();
+        CreateToken(item.Seat, DuelDeck.Ginger(), 1);
+        CreateToken(item.Seat, DuelDeck.Gobbo(), 2);
+        if (HasKina(item.Seat))
+        {
+            foreach (var piece in Sides[item.Seat].Field.Where(piece => piece.Card.Token && !before.Contains(piece.Uid)))
+            {
+                piece.PowerUntilEnd += 1;
+                piece.ToughUntilEnd += 1;
+            }
+
+            Note("Kina, Ever at Hand steadies the new tokens.");
+        }
+
+        Sides[item.Seat].Grave.Add(item.Card);
+    }
 
     private bool HasStandard(int seat) => Sides[seat].Field.Any(piece => piece.Card.Key == "higher-standard");
 

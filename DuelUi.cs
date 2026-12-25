@@ -156,7 +156,7 @@ internal sealed class DuelUi
     private void MeasureScale()
     {
         var avail = ImGui.GetContentRegionAvail();
-        leftWidth = 168f * uiScale;
+        leftWidth = 210f * uiScale;
         rightWidth = Math.Clamp(avail.X * 0.22f, 190f * uiScale, 340f * uiScale);
         var center = Math.Max(220f, avail.X - leftWidth - rightWidth - 16f * uiScale);
 
@@ -214,7 +214,7 @@ internal sealed class DuelUi
             extra++;
 
         var cast = game.Waiting != null ? Math.Max(54f, fieldRow * 0.42f) : 0f;
-        var chrome = 38f * uiScale * 2f + 22f * uiScale * 2f + 18f * uiScale * 4f + 30f * uiScale + 52f * uiScale + cast + line * extra + spacing * 8f + 18f * uiScale;
+        var chrome = 38f * uiScale * 2f + 22f * uiScale * 2f + 18f * uiScale * 4f + 30f * uiScale + 78f * uiScale + cast + line * extra + spacing * 8f + 18f * uiScale;
         var body = Math.Max(160f, avail.Y - chrome);
         FitBoard(body, avail.X, game.Sides[localSeat].Hand.Count);
     }
@@ -325,7 +325,10 @@ internal sealed class DuelUi
         ImGui.SameLine(0f, gap);
         if (Pick("Kiku##" + id, new Vector2(third, height), key == "kiku"))
             key = "kiku";
-        if (Pick("Mock##" + id, new Vector2(third * 3f + gap * 2f, height), key == "mock"))
+        if (Pick("Kina##" + id, new Vector2(third, height), key == "kina"))
+            key = "kina";
+        ImGui.SameLine(0f, gap);
+        if (Pick("Mock##" + id, new Vector2(third, height), key == "mock"))
             key = "mock";
     }
 
@@ -346,7 +349,7 @@ internal sealed class DuelUi
         ImGui.BeginChild("##duel-left", new Vector2(leftWidth, height), false, ImGuiWindowFlags.NoBackground);
         try
         {
-            DrawActions(game);
+            DrawLog(game);
         }
         finally
         {
@@ -380,7 +383,7 @@ internal sealed class DuelUi
             if (game.LastError.Length > 0)
                 ImGui.TextColored(Rgb(0xE0, 0x8A, 0x8A), game.LastError);
 
-            DrawLog(game);
+            DrawActions(game);
 
             DrawField(game, localSeat, fonts, seal, lands: false);
             DrawField(game, localSeat, fonts, seal, lands: true);
@@ -610,9 +613,9 @@ internal sealed class DuelUi
 
     private void DrawActions(DuelMatch game)
     {
-        var button = new Vector2(-1f, 32f * uiScale);
-        Caption("ACTIONS");
-        ImGui.Dummy(new Vector2(0f, 6f * uiScale));
+        var height = 32f * uiScale;
+        var gap = 6f * uiScale;
+        ImGui.Dummy(new Vector2(0f, 4f * uiScale));
 
         if (networked && wire?.Busy == true)
             ImGui.TextColored(Mute, "Sending…");
@@ -622,11 +625,8 @@ internal sealed class DuelUi
             foreach (var choice in game.Prompt.Choices)
             {
                 var id = choice.Id;
-                if (ThemedButton(choice.Label + "##" + id, button, primary: false))
-                    Play(game, "choose", choice: id, apply: () => game.Choose(localSeat, id));
+                ActionButton(choice.Label + "##" + id, height, gap, primary: false, () => Play(game, "choose", choice: id, apply: () => game.Choose(localSeat, id)));
             }
-
-            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
         }
         else if (game.Prompt == null && game.Winner == null && (game.CanAct(localSeat) || game.Declaring && ((game.Phase == DuelPhase.Attackers && game.Turn == localSeat) || (game.Phase == DuelPhase.Blockers && game.Turn != localSeat))))
         {
@@ -634,40 +634,47 @@ internal sealed class DuelUi
             {
                 var card = game.Sides[localSeat].Hand[handPick];
                 var hand = handPick;
-                if (card.Kind == DuelKind.Land && ThemedButton("Play land", button, primary: true))
-                    Play(game, "land", hand, apply: () => game.PlayLand(localSeat, hand));
-                if (card.Kind != DuelKind.Land && ThemedButton("Cast", button, primary: true))
-                    Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand));
-                if (card.Key == "shia-unleashed" && ThemedButton("Sacrifice Blonde and Trashy Pet", button, primary: false))
-                    Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true));
-                if (card.Key == "kiku-ascendant" && ThemedButton("Sacrifice Kiku", button, primary: false))
-                    Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true));
-                ImGui.Dummy(new Vector2(0f, 8f * uiScale));
+                if (card.Kind == DuelKind.Land)
+                    ActionButton("Play land", height, gap, primary: true, () => Play(game, "land", hand, apply: () => game.PlayLand(localSeat, hand)));
+                if (card.Kind != DuelKind.Land)
+                    ActionButton("Cast", height, gap, primary: true, () => Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand)));
+                if (card.Key == "shia-unleashed")
+                    ActionButton("Sacrifice Blonde and Trashy Pet", height, gap, primary: false, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
+                if (card.Key == "kiku-ascendant")
+                    ActionButton("Sacrifice Kiku", height, gap, primary: false, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
             }
 
             var selected = game.Sides[localSeat].Field.FirstOrDefault(piece => piece.Uid == fieldPick);
             if (selected != null)
             {
-                if (selected.Card.Kind == DuelKind.Land && ThemedButton("Tap for essence", button, primary: true))
-                    Play(game, "tap", zone: selected.Uid, apply: () => game.TapLand(localSeat, selected.Uid));
-                if (selected.Card.Key == "the-heart" && ThemedButton("Return Pets", button, primary: false))
-                    Play(game, "heart", zone: selected.Uid, apply: () => game.ActivateHeart(localSeat, selected.Uid));
-                ImGui.Dummy(new Vector2(0f, 8f * uiScale));
+                if (selected.Card.Kind == DuelKind.Land)
+                    ActionButton("Tap for essence", height, gap, primary: true, () => Play(game, "tap", zone: selected.Uid, apply: () => game.TapLand(localSeat, selected.Uid)));
+                if (selected.Card.Key == "the-heart")
+                    ActionButton("Return Pets", height, gap, primary: false, () => Play(game, "heart", zone: selected.Uid, apply: () => game.ActivateHeart(localSeat, selected.Uid)));
             }
 
-            if (game.Phase == DuelPhase.Main && game.Turn == localSeat && !game.Sides[localSeat].Attacked && ThemedButton("Attack", button, primary: false))
-                Play(game, "beginAttack", apply: () => game.BeginAttack(localSeat));
-            if (ThemedButton(game.Declaring ? "Confirm" : "Pass", button, primary: true))
-                Play(game, "pass", apply: () => game.Pass(localSeat));
+            if (game.Phase == DuelPhase.Main && game.Turn == localSeat && !game.Sides[localSeat].Attacked)
+                ActionButton("Attack", height, gap, primary: false, () => Play(game, "beginAttack", apply: () => game.BeginAttack(localSeat)));
+            ActionButton(game.Declaring ? "Confirm" : "Pass", height, gap, primary: true, () => Play(game, "pass", apply: () => game.Pass(localSeat)));
         }
         else if (game.Winner == null)
         {
             ImGui.TextColored(Mute, game.Prompt != null ? "Waiting for the other player to respond." : "Waiting for the other player.");
         }
 
-        ImGui.Dummy(new Vector2(0f, 8f * uiScale));
-        if (ThemedButton("Leave duel", button, primary: false))
-            Close();
+        ActionButton("Leave duel", height, gap, primary: false, Close);
+        ImGui.NewLine();
+        ImGui.Dummy(new Vector2(0f, 4f * uiScale));
+    }
+
+    private void ActionButton(string label, float height, float gap, bool primary, Action click)
+    {
+        var width = Math.Max(72f * uiScale, ImGui.CalcTextSize(label.Split("##")[0]).X + 22f * uiScale);
+        if (ImGui.GetContentRegionAvail().X < width && ImGui.GetCursorPosX() > ImGui.GetStyle().WindowPadding.X + 1f)
+            ImGui.NewLine();
+        if (ThemedButton(label, new Vector2(width, height), primary))
+            click();
+        ImGui.SameLine(0f, gap);
     }
 
     private void DrawPreview(DuelMatch game, CardFonts fonts, IDalamudTextureWrap? seal)
@@ -730,8 +737,8 @@ internal sealed class DuelUi
         var stats = card.Kind == DuelKind.Creature
             ? card.TypeLine + "   " + face.Attack + "/" + face.Defense
             : card.TypeLine;
-        if (card.Kind != DuelKind.Land)
-            stats += "   " + ColorLine(card.Cost);
+        if (card.Kind != DuelKind.Land && card.Cost.Total > 0)
+            stats += "   " + card.Cost.Words();
         ImGui.TextColored(Mute, stats);
         ImGui.Dummy(new Vector2(0f, 4f * uiScale));
         ImGui.BeginChild("##duel-preview-text", new Vector2(0f, 0f), false, ImGuiWindowFlags.NoBackground);
@@ -739,6 +746,8 @@ internal sealed class DuelUi
         {
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X);
             ImGui.TextColored(Ink, string.IsNullOrWhiteSpace(card.Text) ? "No effect text." : card.Text);
+            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
+            ImGui.TextColored(Gold, PreviewCost(card));
             ImGui.PopTextWrapPos();
         }
         finally
@@ -749,16 +758,21 @@ internal sealed class DuelUi
 
     private void DrawLog(DuelMatch game)
     {
+        Caption("LOG");
+        ImGui.Dummy(new Vector2(0f, 6f * uiScale));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, Screen);
         ImGui.PushStyleColor(ImGuiCol.Border, Border);
         try
         {
-            ImGui.BeginChild("##duel-log", new Vector2(0f, 52f * uiScale), true);
+            ImGui.BeginChild("##duel-log", new Vector2(0f, 0f), true);
             try
             {
-                var start = Math.Max(0, game.Log.Count - 8);
-                for (var i = start; i < game.Log.Count; i++)
-                    ImGui.TextColored(Mute, game.Log[i]);
+                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X);
+                foreach (var line in game.Log)
+                    ImGui.TextColored(Mute, line);
+                ImGui.PopTextWrapPos();
+                if (ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 4f)
+                    ImGui.SetScrollHereY(1f);
             }
             finally
             {
@@ -987,7 +1001,8 @@ internal sealed class DuelUi
         var turn = game.TurnNumber.ToString();
         var turnSize = ImGui.CalcTextSize(turn);
         draw.AddText(new Vector2(pos.X + 16f * uiScale - turnSize.X * 0.5f, mid - turnSize.Y * 0.5f), Color(Gold), turn);
-        draw.AddText(new Vector2(pos.X + 34f * uiScale, pos.Y + 5f * uiScale), Color(Gold), game.Sides[game.Turn].Name);
+        var turnName = game.Sides[game.Turn].Name + "'s turn";
+        draw.AddText(new Vector2(pos.X + 34f * uiScale, pos.Y + 5f * uiScale), Color(Gold), turnName);
         var phase = game.PhaseName;
         var phaseSize = ImGui.CalcTextSize(phase);
         draw.AddText(new Vector2(pos.X + width - phaseSize.X - 8f * uiScale, pos.Y + 5f * uiScale), Color(Cream), phase);
@@ -1196,15 +1211,13 @@ internal sealed class DuelUi
         ImGui.PopStyleColor();
     }
 
-    private static string ColorLine(ManaCost cost)
+    private static string PreviewCost(DuelCard card)
     {
-        var parts = new List<string>();
-        if (cost.White > 0) parts.Add(ManaNames.Of(ManaColor.White));
-        if (cost.Blue > 0) parts.Add(ManaNames.Of(ManaColor.Blue));
-        if (cost.Red > 0) parts.Add(ManaNames.Of(ManaColor.Red));
-        if (cost.Green > 0) parts.Add(ManaNames.Of(ManaColor.Green));
-        if (cost.Black > 0) parts.Add(ManaNames.Of(ManaColor.Black));
-        return parts.Count == 0 ? "" : string.Join(", ", parts);
+        if (card.Kind == DuelKind.Land && card.LandColor != null)
+            return "Adds one " + ManaNames.Of(card.LandColor.Value) + " essence.";
+        if (card.Cost.Total == 0)
+            return "No cost.";
+        return "Cost: " + card.Cost.Words();
     }
 
     private static Vector4 Rgb(byte r, byte g, byte b, byte a = 255)

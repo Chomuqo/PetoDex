@@ -248,11 +248,7 @@ internal static class DeckCard
         StrokeLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Edge), 1f);
         CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 20f * faceScale, Clip(fonts.Name, 20f * faceScale, card.Name, (Width - 78f) * scale), new Vector2(24f * scale, 22f * scaleY), frame.NameInk);
 
-        var pip = plane.Project((Width - 34f) * scale, 33f * scaleY);
-        var pipScale = plane.Scale((Width - 34f) * scale, 33f * scaleY);
-        draw.AddCircleFilled(pip, 12f * faceScale * pipScale, Color(frame.Orb), 24);
-        draw.AddCircle(pip, 12f * faceScale * pipScale, Color(frame.Edge), 24, Math.Max(1f, 1.5f * faceScale));
-        CardFace.DrawOnPlane(draw, plane, fonts.Name, 13f * faceScale, LandMark(card), new Vector2((Width - 34f) * scale, 26f * scaleY), frame.NameInk);
+        DrawEssencePip(draw, plane, scale, scaleY, faceScale, fonts, Width - 34f, 33f, 13f, LandPip(card));
 
         var artLocal = new Vector2(18f * scale, 60f * scaleY);
         var artSize = new Vector2((Width - 36f) * scale, 286f * scaleY);
@@ -299,13 +295,13 @@ internal static class DeckCard
         CardFace.FillRoundPlane(draw, plane, 8f * faceScale, 5f * faceScale, Color(frame.Inner));
         CardFace.StrokeRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Edge), Math.Max(1.4f, 2.4f * faceScale));
 
-        var cost = card.Cost;
-        var costWidth = cost.Length == 0 ? 0f : Math.Min(92f, 18f + cost.Length * 9f);
+        var pips = CostPips(card.Cost);
+        var costWidth = pips.Count == 0 ? 0f : 4f + pips.Count * 26f;
         FillLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Plate));
         StrokeLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Edge), 1f);
         CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 20f * faceScale, Clip(fonts.Name, 20f * faceScale, card.Name, (Width - 48f - costWidth) * scale), new Vector2(24f * scale, 22f * scaleY), frame.NameInk);
-        if (cost.Length > 0)
-            CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 16f * faceScale, cost, new Vector2((Width - 22f - costWidth) * scale, 24f * scaleY), frame.NameInk);
+        if (pips.Count > 0)
+            DrawCost(draw, plane, scale, scaleY, faceScale, fonts, pips);
 
         var artLocal = new Vector2(18f * scale, 58f * scaleY);
         var artSize = new Vector2((Width - 36f) * scale, 248f * scaleY);
@@ -627,6 +623,8 @@ internal static class DeckCard
         var impulse = card.Cost.Contains('P');
         var authority = card.Cost.Contains('A');
         var kinship = card.Cost.Contains('K');
+        if (card.Creature && string.IsNullOrWhiteSpace(card.Cost))
+            return LandFrame("Homestead");
         if (devotion && impulse)
         {
             return new Palette(
@@ -638,6 +636,19 @@ internal static class DeckCard
                 Rgb(0x3A, 0x1C, 0x10),
                 Rgb(0x6A, 0x3E, 0x24),
                 Rgb(0xD0, 0x6A, 0x32));
+        }
+
+        if (devotion && kinship)
+        {
+            return new Palette(
+                Rgb(0x2C, 0x3A, 0x28),
+                Rgb(0xC4, 0xB0, 0x6A),
+                Rgb(0xE4, 0xDC, 0xC4),
+                Rgb(0xE8, 0xE6, 0xD4),
+                Rgb(0xF4, 0xF0, 0xE4),
+                Rgb(0x1C, 0x24, 0x18),
+                Rgb(0x3E, 0x4A, 0x34),
+                Rgb(0x8A, 0xA0, 0x62));
         }
 
         if (devotion && independence)
@@ -679,14 +690,97 @@ internal static class DeckCard
         return LandFrame("");
     }
 
-    private static string LandMark(Face card)
+    private static void DrawCost(ImDrawListPtr draw, CardFace.Plane plane, float scale, float scaleY, float faceScale, CardFonts fonts, List<string> pips)
+    {
+        var radius = 12f;
+        var step = 25f;
+        var x = Width - 30f - (pips.Count - 1) * step;
+        foreach (var pip in pips)
+        {
+            DrawEssencePip(draw, plane, scale, scaleY, faceScale, fonts, x, 33f, radius, pip);
+            x += step;
+        }
+    }
+
+    private static List<string> CostPips(string cost)
+    {
+        var pips = new List<string>();
+        var generic = 0;
+        var digits = false;
+        foreach (var mark in cost)
+        {
+            if (char.IsDigit(mark))
+            {
+                generic = generic * 10 + (mark - '0');
+                digits = true;
+                continue;
+            }
+
+            if (digits)
+            {
+                pips.Add(generic.ToString());
+                generic = 0;
+                digits = false;
+            }
+
+            if (mark is 'D' or 'I' or 'P' or 'A' or 'K')
+                pips.Add(mark.ToString());
+        }
+
+        if (digits)
+            pips.Add(generic.ToString());
+        return pips;
+    }
+
+    private static string LandPip(Face card)
     {
         var line = card.TypeLine;
-        var split = line.LastIndexOf('—');
-        if (split < 0)
-            split = line.LastIndexOf('-');
-        var identity = split >= 0 && split + 1 < line.Length ? line[(split + 1)..].Trim() : "";
-        return identity.Length == 0 ? "L" : identity[..1].ToUpperInvariant();
+        if (line.Contains("Independence", StringComparison.OrdinalIgnoreCase))
+            return "I";
+        if (line.Contains("Impulse", StringComparison.OrdinalIgnoreCase))
+            return "P";
+        if (line.Contains("Authority", StringComparison.OrdinalIgnoreCase))
+            return "A";
+        if (line.Contains("Kinship", StringComparison.OrdinalIgnoreCase))
+            return "K";
+        if (line.Contains("Devotion", StringComparison.OrdinalIgnoreCase))
+            return "D";
+        return "";
+    }
+
+    private static void DrawEssencePip(ImDrawListPtr draw, CardFace.Plane plane, float scale, float scaleY, float faceScale, CardFonts fonts, float x, float y, float radius, string pip)
+    {
+        var key = pip switch
+        {
+            "D" => "essence-devotion",
+            "I" => "essence-independence",
+            "P" => "essence-impulse",
+            "K" => "essence-kinship",
+            "A" => "essence-authority",
+            _ => "",
+        };
+        if (key.Length > 0 && DeckArt.TryGet(key, out var icon, out _, out _) && icon != null)
+        {
+            var size = radius * 2f;
+            CardFace.DrawWarpedImage(
+                draw,
+                plane,
+                icon.Handle,
+                new Vector2((x - radius) * scale, (y - radius) * scaleY),
+                new Vector2(size * scale, size * scaleY),
+                Vector2.Zero,
+                Vector2.One,
+                0xFFFFFFFF);
+            return;
+        }
+
+        var center = plane.Project(x * scale, y * scaleY);
+        var pipScale = plane.Scale(x * scale, y * scaleY) * faceScale;
+        var fill = pip.Length > 0 && char.IsDigit(pip[0]) ? Rgb(0xC8, 0xC0, 0xB0) : Rgb(0xE8, 0xE0, 0xD0);
+        draw.AddCircleFilled(center, radius * pipScale, Color(fill), 24);
+        draw.AddCircle(center, radius * pipScale, Color(Rgb(0x2A, 0x22, 0x18)), 24, Math.Max(1f, 1.4f * pipScale));
+        if (pip.Length > 0)
+            CardFace.DrawOnPlane(draw, plane, fonts.Name, 13f * faceScale, pip, new Vector2(x * scale, (y - 8f) * scaleY), Rgb(0x1C, 0x16, 0x20));
     }
 
     private static Palette Frame(Rarity rarity)

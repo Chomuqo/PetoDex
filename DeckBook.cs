@@ -50,6 +50,7 @@ internal static class DeckBook
         new("cecilia", Cecilia),
         new("shia", Shia),
         new("kiku", Kiku),
+        new("kina", Kina),
     ];
 
     public static List<Deck.Card>? For(JsonElement profile)
@@ -130,7 +131,7 @@ internal static class DeckBook
             Land("sanctuary", "Sanctuary", "Devotion", "land-sanctuary", "Rules, documentation, and a clean place to stand."),
             Land("crossroads", "Crossroads", "Independence", "land-crossroads", "Cool blues, and a road that does not forgive hesitation."),
             Magic("trashy-pet", "Trashy Pet", "Nobody put her on the roster. She showed up anyway. When Trashy Pet is put into the graveyard, return her to play at the beginning of your next upkeep.\n\"Nobody knows why she's here. Nobody has the heart to kick her out.\"", DeckCard.Rarity.Common, "{D}", true, 1, 2, "Summon Pet Beast", "shia-trashy-pet"),
-            Magic("blonde", "Blonde", "Once each turn, when an opponent casts a spell that targets a permanent you control, counter that spell. Treat this as an interrupt. Blonde already filed the objection.\n\"I don't need recognition. I need results.\"", DeckCard.Rarity.Ultra, "{1D}", true, 3, 3, "Summon Pet Human Advisor", "shia-blonde"),
+            Magic("blonde", "Blonde", "Once each turn, when an opponent casts a spell that targets a permanent you control, you may counter that spell. Treat this as an interrupt. Blonde already filed the objection.\n\"I don't need recognition. I need results.\"", DeckCard.Rarity.Ultra, "{1D}", true, 3, 3, "Summon Pet Human Advisor", "shia-blonde"),
             Magic("shia-unleashed", "Shia, Unleashed", "You may cast Shia, Unleashed by sacrificing a Summon named Blonde and a Summon named Trashy Pet. When she comes into play, you may cast an instant or sorcery card from your graveyard without paying its essence cost. The paperwork was perfect. The outcome was not.\n\"One part meticulous planning. One part absolute nonsense. Somehow, it works.\"", DeckCard.Rarity.Ultra, "{DI}", true, 5, 5, "Summon Pet Human Spellcaster", "shia-unleashed"),
             Magic("benevolent-micromanagement", "The Fixer", "Someone has to keep this mess standing. Summons you control get +1/+1.\n\"Please stop making me fix everything.\"", DeckCard.Rarity.Rare, "{D}", false, 0, 0, "Enchantment", "shia-benevolent-micromanagement", spell: true),
             Magic("i-told-you-so", "I Told you so", "You already covered this. If you control a Summon named Blonde, Trashy Pet, or Shia, Unleashed, counter target spell. If that spell is countered this way, draw a card.\n\"We discussed this. At length.\"", DeckCard.Rarity.Rare, "{1I}", false, 0, 0, "Interrupt", "shia-i-told-you-so", spell: true),
@@ -161,6 +162,36 @@ internal static class DeckBook
             Magic("higher-standard", "Higher Standard", "Summons you control get +1/+0.\n\"Respect is earned. So is the next inch.\"", DeckCard.Rarity.Rare, "{P}", false, 0, 0, "Enchantment", "kiku-higher-standard", spell: true),
             Magic("outgrow", "Outgrow", "Sacrifice a Summon. Draw two cards.\n\"That version of you is finished.\"", DeckCard.Rarity.Rare, "{1P}", false, 0, 0, "Sorcery", "kiku-outgrow", spell: true),
             Magic("earn-it", "Earn It", "Prevent the next 3 damage that would be dealt to target Summon you control this turn.\n\"You may try. You will not be handed it.\"", DeckCard.Rarity.Rare, "{1D}", false, 0, 0, "Instant", "kiku-earn-it", spell: true),
+        ];
+    }
+
+    private static List<Deck.Card> Kina(JsonElement profile)
+    {
+        var name = FaceName(profile);
+        if (name.Length == 0)
+            name = "Kina";
+
+        return
+        [
+            Card("general", name, Join(
+                name,
+                Text(profile, "kind"),
+                Text(profile, "title"),
+                Text(profile, "rarity")), true, DeckCard.Rarity.Common, 1, 0, 0, "General"),
+            Land("sanctuary", "Sanctuary", "Devotion", "land-sanctuary", "Rules, documentation, and a clean place to stand."),
+            Land("homestead", "Homestead", "Kinship", "land-homestead", "A kept house, and the work that stays done."),
+            Magic("kina", "Kina, Ever at Hand", "Other tokens you control get +0/+1.\n\"Yes, Mistress. I know.\"", DeckCard.Rarity.Ultra, "{1DK}", true, 2, 4, "Summon Pet", "kina"),
+            Magic("ive-got-it", "Leave It to Me", "When Leave It to Me comes into play, create a 1/2 Assistant token.\n\"It's already taken care of.\"", DeckCard.Rarity.Common, "{K}", true, 1, 2, "Summon", "kina-ive-got-it"),
+            Magic("stay-close", "A Few Extra Hands", "Create two 1/1 Little Helper tokens.\n\"I'll have someone help.\"", DeckCard.Rarity.Common, "{1K}", false, 0, 0, "Sorcery", "kina-stay-close", spell: true),
+            Magic("im-here", "Right Behind You", "Create a 1/1 Present token.\n\"You didn't have to look.\"", DeckCard.Rarity.Common, "{D}", false, 0, 0, "Instant", "kina-im-here", spell: true),
+            Magic("i-remain", "Until It's Done", "At the beginning of your upkeep, create a 1/2 token named The Holdout.\n\"There's still work to do.\"", DeckCard.Rarity.Rare, "{1D}", false, 0, 0, "Enchantment", "kina-i-remain", spell: true),
+            Magic("not-yet", "Not So Fast", "Target Summon you control gets +0/+3 until end of turn.\n\"I wouldn't count that out just yet.\"", DeckCard.Rarity.Common, "{D}", false, 0, 0, "Instant", "kina-not-yet", spell: true),
+            Magic("left-and-right", "Triple Coverage", "Create a 2/1 token named The Other One and two 1/1 Little Helper tokens. If you control a Summon named Kina, Ever at Hand, those tokens get +1/+1 until end of turn.\n\"Three. Close enough.\"", DeckCard.Rarity.Rare, "{2DK}", false, 0, 0, "Sorcery", "kina-left-and-right", spell: true),
+            Magic("kina-already", "Present", "She was already here. If Present leaves play, it ceases to exist.\n\"She was here before you arrived.\"", DeckCard.Rarity.Common, "", true, 1, 1, "Token Creature Pet", "kina-already"),
+            Magic("kina-on-it", "Assistant", "She'll get to it. If Assistant leaves play, it ceases to exist.\n\"She's been given a task.\"", DeckCard.Rarity.Common, "", true, 1, 2, "Token Creature Pet", "kina-on-it"),
+            Magic("kina-gobbo", "Little Helper", "Yeah, she's here. If Little Helper leaves play, it ceases to exist.\n\"Don't worry. She's helping.\"", DeckCard.Rarity.Common, "", true, 1, 1, "Token Creature Pet", "kina-gobbo"),
+            Magic("kina-still", "The Holdout", "She's not moving. If The Holdout leaves play, it ceases to exist.\n\"Someone has to stay.\"", DeckCard.Rarity.Common, "", true, 1, 2, "Token Creature Pet", "kina-still"),
+            Magic("kina-ginger", "The Other One", "Mm. Fine. If The Other One leaves play, it ceases to exist.\n\"Which one? Yes.\"", DeckCard.Rarity.Common, "", true, 2, 1, "Token Creature Pet", "kina-ginger"),
         ];
     }
 

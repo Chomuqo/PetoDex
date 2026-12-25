@@ -136,6 +136,12 @@ internal static class DuelAi
             return;
         }
 
+        if (prompt.Choices.Any(choice => choice.Id == "blonde:yes"))
+        {
+            match.Choose(1, "blonde:yes");
+            return;
+        }
+
         match.Choose(1, prompt.Choices[0].Id);
     }
 }

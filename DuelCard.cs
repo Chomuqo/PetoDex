@@ -42,6 +42,24 @@ internal sealed class ManaCost
         text += new string('D', White) + new string('I', Blue) + new string('A', Black) + new string('P', Red) + new string('K', Green);
         return "{" + text + "}";
     }
+
+    public string Words()
+    {
+        var parts = new List<string>();
+        if (Generic > 0 || Colored == 0)
+            parts.Add(Generic.ToString());
+        if (White > 0)
+            parts.Add(White == 1 ? "Devotion" : White + " Devotion");
+        if (Blue > 0)
+            parts.Add(Blue == 1 ? "Independence" : Blue + " Independence");
+        if (Red > 0)
+            parts.Add(Red == 1 ? "Impulse" : Red + " Impulse");
+        if (Green > 0)
+            parts.Add(Green == 1 ? "Kinship" : Green + " Kinship");
+        if (Black > 0)
+            parts.Add(Black == 1 ? "Authority" : Black + " Authority");
+        return string.Join(", ", parts);
+    }
 }
 
 internal static class ManaNames
@@ -68,6 +86,7 @@ internal sealed class DuelCard
     public ManaCost Cost { get; init; } = new();
     public ManaColor? LandColor { get; init; }
     public bool Pet { get; init; }
+    public bool Token { get; init; }
     public bool Legendary { get; init; }
     public bool Magic { get; init; }
     public int Power { get; init; }
@@ -116,6 +135,8 @@ internal static class DuelDeck
             return "cecilia";
         if (string.Equals(key, "kiku", StringComparison.OrdinalIgnoreCase) && HasCards("kiku"))
             return "kiku";
+        if (string.Equals(key, "kina", StringComparison.OrdinalIgnoreCase) && HasCards("kina"))
+            return "kina";
         return "shia";
     }
 
@@ -130,6 +151,7 @@ internal static class DuelDeck
             return Build("Mock", Mock());
         var named = string.Equals(key, "cecilia", StringComparison.OrdinalIgnoreCase) ? "cecilia"
             : string.Equals(key, "kiku", StringComparison.OrdinalIgnoreCase) ? "kiku"
+            : string.Equals(key, "kina", StringComparison.OrdinalIgnoreCase) ? "kina"
             : "shia";
         var loadout = Named(named);
         return loadout.Main.Count > 0 ? loadout : Named("shia");
@@ -141,6 +163,7 @@ internal static class DuelDeck
         {
             "cecilia" => Build("Cecilia", Cecilia()),
             "kiku" => Build("Kiku", Kiku()),
+            "kina" => Build("Kina", Kina()),
             _ => Build("Shia", Shia()),
         };
     }
@@ -171,7 +194,7 @@ internal static class DuelDeck
         Add(cards, Spell("i-told-you-so", "I Told you so", "Interrupt", DuelKind.Interrupt, Cost(1, blue: 1), "You already covered this. If you control a Summon named Blonde, Trashy Pet, or Shia, Unleashed, counter target spell. If that spell is countered this way, draw a card.\n\"We discussed this. At length.\"", "shia-i-told-you-so", DeckCard.Rarity.Rare, magic: true, owner: "Shia"), 3);
         Add(cards, Spell("benevolent-micromanagement", "The Fixer", "Enchantment", DuelKind.Enchantment, Cost(white: 1), "Someone has to keep this mess standing. Summons you control get +1/+1.\n\"Please stop making me fix everything.\"", "shia-benevolent-micromanagement", DeckCard.Rarity.Rare, magic: true, owner: "Shia"), 3);
         Add(cards, Spell("contingency-plan", "Contingency Plan", "Sorcery", DuelKind.Sorcery, Cost(1, blue: 1), "The first plan is already in the graveyard. Fetch it. Return target Summon card from your graveyard to your hand. If you control Shia, Unleashed, you may also return target instant or sorcery card from your graveyard to your hand.\n\"There was a backup plan for the backup plan.\"", "shia-contingency-plan", DeckCard.Rarity.Common, magic: true, owner: "Shia"), 3);
-        Add(cards, Creature("blonde", "Blonde", "Summon Pet Human Advisor", Cost(1, white: 1), 3, 3, "Once each turn, when an opponent casts a spell that targets a permanent you control, counter that spell. Treat this as an interrupt. Blonde already filed the objection.\n\"I don't need recognition. I need results.\"", "shia-blonde", DeckCard.Rarity.Ultra, pet: true, magic: true, owner: "Shia"), 3);
+        Add(cards, Creature("blonde", "Blonde", "Summon Pet Human Advisor", Cost(1, white: 1), 3, 3, "Once each turn, when an opponent casts a spell that targets a permanent you control, you may counter that spell. Treat this as an interrupt. Blonde already filed the objection.\n\"I don't need recognition. I need results.\"", "shia-blonde", DeckCard.Rarity.Ultra, pet: true, magic: true, owner: "Shia"), 3);
         Add(cards, Creature("trashy-pet", "Trashy Pet", "Summon Pet Beast", Cost(white: 1), 1, 2, "Nobody put her on the roster. She showed up anyway. When Trashy Pet is put into the graveyard, return her to play at the beginning of your next upkeep.\n\"Nobody knows why she's here. Nobody has the heart to kick her out.\"", "shia-trashy-pet", DeckCard.Rarity.Common, pet: true, magic: true, owner: "Shia"), 3);
         Add(cards, Spell("the-shank", "The Shank!", "Instant", DuelKind.Instant, Cost(1, blue: 1), "They just arrived. That was the mistake. Destroy target Summon that came into play this turn.\n\"No.\"", "shia-the-shank", DeckCard.Rarity.Rare, magic: true, owner: "Shia"), 3);
         Add(cards, Creature("shia-unleashed", "Shia, Unleashed", "Summon Pet Human Spellcaster", Cost(white: 1, blue: 1), 5, 5, "You may cast Shia, Unleashed by sacrificing a Summon named Blonde and a Summon named Trashy Pet. When she comes into play, you may cast an instant or sorcery card from your graveyard without paying its essence cost. The paperwork was perfect. The outcome was not.\n\"One part meticulous planning. One part absolute nonsense. Somehow, it works.\"", "shia-unleashed", DeckCard.Rarity.Ultra, pet: true, magic: true, owner: "Shia"), 2);
@@ -208,6 +231,61 @@ internal static class DuelDeck
         Add(cards, Spell("higher-standard", "Higher Standard", "Enchantment", DuelKind.Enchantment, Cost(red: 1), "Summons you control get +1/+0.\n\"Respect is earned. So is the next inch.\"", "kiku-higher-standard", DeckCard.Rarity.Rare, magic: true, owner: "Kiku"), 3);
         Add(cards, Spell("outgrow", "Outgrow", "Sorcery", DuelKind.Sorcery, Cost(1, red: 1), "Sacrifice a Summon. Draw two cards.\n\"That version of you is finished.\"", "kiku-outgrow", DeckCard.Rarity.Rare, magic: true, owner: "Kiku"), 2);
         Add(cards, Spell("earn-it", "Earn It", "Instant", DuelKind.Instant, Cost(1, white: 1), "Prevent the next 3 damage that would be dealt to target Summon you control this turn.\n\"You may try. You will not be handed it.\"", "kiku-earn-it", DeckCard.Rarity.Rare, magic: true, owner: "Kiku"), 2);
+        return cards;
+    }
+
+    public static DuelCard Already()
+    {
+        return TokenPet("kina-already", "Present", 1, 1, "She was already here. If Present leaves play, it ceases to exist.\n\"She was here before you arrived.\"", "kina-already");
+    }
+
+    public static DuelCard OnIt()
+    {
+        return TokenPet("kina-on-it", "Assistant", 1, 2, "She'll get to it. If Assistant leaves play, it ceases to exist.\n\"She's been given a task.\"", "kina-on-it");
+    }
+
+    public static DuelCard Gobbo()
+    {
+        return TokenPet("kina-gobbo", "Little Helper", 1, 1, "Yeah, she's here. If Little Helper leaves play, it ceases to exist.\n\"Don't worry. She's helping.\"", "kina-gobbo");
+    }
+
+    public static DuelCard Still()
+    {
+        return TokenPet("kina-still", "The Holdout", 1, 2, "She's not moving. If The Holdout leaves play, it ceases to exist.\n\"Someone has to stay.\"", "kina-still");
+    }
+
+    public static DuelCard Ginger()
+    {
+        return TokenPet("kina-ginger", "The Other One", 2, 1, "Mm. Fine. If The Other One leaves play, it ceases to exist.\n\"Which one? Yes.\"", "kina-ginger");
+    }
+
+    public static DuelCard? TokenByKey(string key) => key switch
+    {
+        "kina-already" => Already(),
+        "kina-on-it" => OnIt(),
+        "kina-gobbo" => Gobbo(),
+        "kina-still" => Still(),
+        "kina-ginger" => Ginger(),
+        _ => null,
+    };
+
+    private static DuelCard TokenPet(string key, string title, int power, int toughness, string text, string art)
+    {
+        return Creature(key, title, "Token Creature Pet", Cost(), power, toughness, text, art, DeckCard.Rarity.Common, pet: true, magic: true, owner: "Kina", token: true);
+    }
+
+    private static List<DuelCard> Kina()
+    {
+        var cards = new List<DuelCard>();
+        Add(cards, Land("sanctuary", "Sanctuary", ManaColor.White, "kina", "Rules, documentation, and a clean place to stand."), 11);
+        Add(cards, Land("homestead", "Homestead", ManaColor.Green, "kina", "A kept house, and the work that stays done."), 11);
+        Add(cards, Creature("kina", "Kina, Ever at Hand", "Summon Pet", Cost(1, white: 1, green: 1), 2, 4, "Other tokens you control get +0/+1.\n\"Yes, Mistress. I know.\"", "kina", DeckCard.Rarity.Ultra, pet: true, magic: true, owner: "Kina"), 3);
+        Add(cards, Creature("ive-got-it", "Leave It to Me", "Summon", Cost(green: 1), 1, 2, "When Leave It to Me comes into play, create a 1/2 Assistant token.\n\"It's already taken care of.\"", "kina-ive-got-it", DeckCard.Rarity.Common, magic: true, owner: "Kina"), 3);
+        Add(cards, Spell("stay-close", "A Few Extra Hands", "Sorcery", DuelKind.Sorcery, Cost(1, green: 1), "Create two 1/1 Little Helper tokens.\n\"I'll have someone help.\"", "kina-stay-close", DeckCard.Rarity.Common, magic: true, owner: "Kina"), 3);
+        Add(cards, Spell("im-here", "Right Behind You", "Instant", DuelKind.Instant, Cost(white: 1), "Create a 1/1 Present token.\n\"You didn't have to look.\"", "kina-im-here", DeckCard.Rarity.Common, magic: true, owner: "Kina"), 3);
+        Add(cards, Spell("i-remain", "Until It's Done", "Enchantment", DuelKind.Enchantment, Cost(1, white: 1), "At the beginning of your upkeep, create a 1/2 token named The Holdout.\n\"There's still work to do.\"", "kina-i-remain", DeckCard.Rarity.Rare, magic: true, owner: "Kina"), 2);
+        Add(cards, Spell("not-yet", "Not So Fast", "Instant", DuelKind.Instant, Cost(white: 1), "Target Summon you control gets +0/+3 until end of turn.\n\"I wouldn't count that out just yet.\"", "kina-not-yet", DeckCard.Rarity.Common, magic: true, owner: "Kina"), 2);
+        Add(cards, Spell("left-and-right", "Triple Coverage", "Sorcery", DuelKind.Sorcery, Cost(2, white: 1, green: 1), "Create a 2/1 token named The Other One and two 1/1 Little Helper tokens. If you control a Summon named Kina, Ever at Hand, those tokens get +1/+1 until end of turn.\n\"Three. Close enough.\"", "kina-left-and-right", DeckCard.Rarity.Rare, magic: true, owner: "Kina"), 2);
         return cards;
     }
 
@@ -265,7 +343,7 @@ internal static class DuelDeck
         };
     }
 
-    private static DuelCard Creature(string key, string title, string type, ManaCost cost, int power, int toughness, string text, string art, DeckCard.Rarity rarity, bool pet = false, bool legendary = false, bool magic = false, string owner = "Cecilia")
+    private static DuelCard Creature(string key, string title, string type, ManaCost cost, int power, int toughness, string text, string art, DeckCard.Rarity rarity, bool pet = false, bool legendary = false, bool magic = false, string owner = "Cecilia", bool token = false)
     {
         return new DuelCard
         {
@@ -278,6 +356,7 @@ internal static class DuelDeck
             Kind = DuelKind.Creature,
             Cost = cost,
             Pet = pet,
+            Token = token,
             Legendary = legendary,
             Magic = magic,
             Power = power,

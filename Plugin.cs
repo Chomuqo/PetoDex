@@ -1658,11 +1658,28 @@ public sealed class Plugin : IDalamudPlugin
         LoadDeckArt("kiku-higher-standard", "PetoDex.kiku-higher-standard.jpg");
         LoadDeckArt("kiku-outgrow", "PetoDex.kiku-outgrow.jpg");
         LoadDeckArt("kiku-earn-it", "PetoDex.kiku-earn-it.jpg");
+        LoadDeckArt("kina", "PetoDex.kina.jpg");
+        LoadDeckArt("kina-ive-got-it", "PetoDex.kina-ive-got-it.jpg");
+        LoadDeckArt("kina-stay-close", "PetoDex.kina-stay-close.jpg");
+        LoadDeckArt("kina-im-here", "PetoDex.kina-im-here.jpg");
+        LoadDeckArt("kina-i-remain", "PetoDex.kina-i-remain.jpg");
+        LoadDeckArt("kina-not-yet", "PetoDex.kina-not-yet.jpg");
+        LoadDeckArt("kina-left-and-right", "PetoDex.kina-left-and-right.jpg");
+        LoadDeckArt("kina-already", "PetoDex.kina-already.jpg");
+        LoadDeckArt("kina-on-it", "PetoDex.kina-on-it.jpg");
+        LoadDeckArt("kina-gobbo", "PetoDex.kina-gobbo.jpg");
+        LoadDeckArt("kina-still", "PetoDex.kina-still.jpg");
+        LoadDeckArt("kina-ginger", "PetoDex.kina-ginger.jpg");
         LoadDeckArt("land-sanctuary", "PetoDex.land-sanctuary.jpg");
         LoadDeckArt("land-crossroads", "PetoDex.land-crossroads.jpg");
         LoadDeckArt("land-bonfire", "PetoDex.land-bonfire.jpg");
         LoadDeckArt("land-homestead", "PetoDex.land-homestead.jpg");
         LoadDeckArt("land-estate", "PetoDex.land-estate.jpg");
+        LoadDeckArt("essence-devotion", "PetoDex.essence-devotion.png");
+        LoadDeckArt("essence-independence", "PetoDex.essence-independence.png");
+        LoadDeckArt("essence-impulse", "PetoDex.essence-impulse.png");
+        LoadDeckArt("essence-kinship", "PetoDex.essence-kinship.png");
+        LoadDeckArt("essence-authority", "PetoDex.essence-authority.png");
     }
 
     private void LoadDeckArt(string key, string resource)

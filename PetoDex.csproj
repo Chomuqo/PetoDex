@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.6.0.0</Version>
+    <Version>0.7.0.0</Version>
     <Author>Shia</Author>
     <Name>PetoDex</Name>
     <Punchline>PetoDex cards, collection, and paired duels.</Punchline>
@@ -38,10 +38,27 @@
     <EmbeddedResource Include="kiku-higher-standard.jpg" />
     <EmbeddedResource Include="kiku-outgrow.jpg" />
     <EmbeddedResource Include="kiku-earn-it.jpg" />
+    <EmbeddedResource Include="kina.jpg" />
+    <EmbeddedResource Include="kina-ive-got-it.jpg" />
+    <EmbeddedResource Include="kina-stay-close.jpg" />
+    <EmbeddedResource Include="kina-im-here.jpg" />
+    <EmbeddedResource Include="kina-i-remain.jpg" />
+    <EmbeddedResource Include="kina-not-yet.jpg" />
+    <EmbeddedResource Include="kina-left-and-right.jpg" />
+    <EmbeddedResource Include="kina-already.jpg" />
+    <EmbeddedResource Include="kina-on-it.jpg" />
+    <EmbeddedResource Include="kina-gobbo.jpg" />
+    <EmbeddedResource Include="kina-still.jpg" />
+    <EmbeddedResource Include="kina-ginger.jpg" />
     <EmbeddedResource Include="land-sanctuary.jpg" />
     <EmbeddedResource Include="land-crossroads.jpg" />
     <EmbeddedResource Include="land-bonfire.jpg" />
     <EmbeddedResource Include="land-homestead.jpg" />
     <EmbeddedResource Include="land-estate.jpg" />
+    <EmbeddedResource Include="essence-devotion.png" />
+    <EmbeddedResource Include="essence-independence.png" />
+    <EmbeddedResource Include="essence-impulse.png" />
+    <EmbeddedResource Include="essence-kinship.png" />
+    <EmbeddedResource Include="essence-authority.png" />
   </ItemGroup>
 </Project>
