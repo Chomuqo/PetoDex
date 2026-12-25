@@ -20,24 +20,24 @@ internal sealed class PairingClient : IDisposable
     public sealed record Created(string Token, string Code);
     public sealed record Partner(string CardId, string CardName, string Name, string World);
     public sealed record Status(bool Paired, string? Code, Partner? Partner);
-    public sealed record DuelTable(bool Paired, int Seat, string Status, bool Incoming, bool Waiting, string HostDeck, string GuestDeck, int Seed, IReadOnlyList<DuelMove> Actions);
+    public sealed record DuelTable(bool Paired, bool Seated, string? Code, int Seat, string Status, bool Incoming, bool Waiting, string HostDeck, string GuestDeck, int Seed, IReadOnlyList<DuelMove> Actions, Partner? Partner);
 
-    public async Task<Created> CreateAsync(CancellationToken ct)
+    public async Task<Created> CreateAsync(string deck, CancellationToken ct)
     {
-        var doc = await PostAsync(new { action = "create" }, ct);
+        var doc = await PostAsync(new { action = "create", deck }, ct);
         var token = Text(doc, "token");
         var code = Text(doc, "code");
         if (token.Length != 64 || code.Length != 6)
-            throw new InvalidOperationException(Error(doc, "Could not create a pair code."));
+            throw new InvalidOperationException(Error(doc, "Could not open a lobby."));
         return new Created(token, code);
     }
 
-    public async Task<string> JoinAsync(string code, CancellationToken ct)
+    public async Task<string> JoinAsync(string code, string deck, CancellationToken ct)
     {
-        var doc = await PostAsync(new { action = "join", code }, ct);
+        var doc = await PostAsync(new { action = "join", code, deck }, ct);
         var token = Text(doc, "token");
         if (token.Length != 64)
-            throw new InvalidOperationException(Error(doc, "Could not join that pair."));
+            throw new InvalidOperationException(Error(doc, "Could not join that lobby."));
         return token;
     }
 
@@ -65,8 +65,9 @@ internal sealed class PairingClient : IDisposable
         }
 
         var paired = doc.TryGetProperty("paired", out var pairedValue) && pairedValue.ValueKind == JsonValueKind.True;
+        var seated = doc.TryGetProperty("seated", out var seatedValue) && seatedValue.ValueKind == JsonValueKind.True;
         var code = Text(doc, "code");
-        return new Status(paired, code.Length == 0 ? null : code, partner);
+        return new Status(paired || seated || code.Length > 0, code.Length == 0 ? null : code, partner);
     }
 
     public async Task LeaveAsync(string session, CancellationToken ct)
@@ -120,8 +121,21 @@ internal sealed class PairingClient : IDisposable
                 actions.Add(DuelMove.Read(item));
         }
 
+        Partner? partner = null;
+        if (doc.TryGetProperty("partner", out var partnerValue) && partnerValue.ValueKind == JsonValueKind.Object)
+        {
+            partner = new Partner(
+                Text(partnerValue, "cardId"),
+                Text(partnerValue, "cardName"),
+                Text(partnerValue, "name"),
+                Text(partnerValue, "world"));
+        }
+
+        var code = Text(doc, "code");
         return new DuelTable(
             doc.TryGetProperty("paired", out var paired) && paired.ValueKind == JsonValueKind.True,
+            doc.TryGetProperty("seated", out var seated) && seated.ValueKind == JsonValueKind.True,
+            code.Length == 0 ? null : code,
             Number(doc, "seat"),
             Text(doc, "status"),
             doc.TryGetProperty("incoming", out var incoming) && incoming.ValueKind == JsonValueKind.True,
@@ -129,7 +143,8 @@ internal sealed class PairingClient : IDisposable
             Text(doc, "hostDeck"),
             Text(doc, "guestDeck"),
             Number(doc, "seed"),
-            actions);
+            actions,
+            partner);
     }
 
     public async Task DuelEndAsync(string session, CancellationToken ct)

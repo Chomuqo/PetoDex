@@ -110,10 +110,7 @@ public sealed class Plugin : IDalamudPlugin
     private string? selectedId;
     private string? identityCardId;
     private string? pairSession;
-    private string pairCode = "";
-    private string pairStatus = "Not paired with another plugin.";
     private string announcedKey = "";
-    private DateTimeOffset nextPairPoll;
     private bool pairBusy;
     private bool duelPolling;
     private DateTimeOffset nextDuelPoll;
@@ -236,14 +233,13 @@ public sealed class Plugin : IDalamudPlugin
             if (imagesDirty)
                 UploadImages();
             BindLocalIdentity();
-            TickPairing();
             TickDuel();
             if (windowOpen)
                 DrawWindow();
             if (collectionOpen)
                 DrawCollection();
             if (duelOpen)
-                duelUi.Draw(ref duelOpen, fonts, seal, duelWire, ChallengeDuel, AcceptDuel, LeaveDuel, SendDuelMove);
+                duelUi.Draw(ref duelOpen, fonts, seal, duelWire, StartOnlineDuel, JoinOnlineDuel, LeaveLobby, SendDuelMove);
             if (collectionOpen && cacheVerified && !galleryLoading && token != null && !Waiting() && GalleryIncomplete())
                 _ = LoadGalleryAsync();
             if (cardOpen)
@@ -294,23 +290,6 @@ public sealed class Plugin : IDalamudPlugin
             {
                 if (!Blocked())
                     _ = FindMyCardAsync();
-            },
-            pairStatus,
-            pairCode,
-            () =>
-            {
-                if (!pairBusy)
-                    _ = CreatePairAsync();
-            },
-            code =>
-            {
-                if (!pairBusy)
-                    _ = JoinPairAsync(code);
-            },
-            () =>
-            {
-                if (!pairBusy)
-                    _ = LeavePairAsync();
             });
     }
 
@@ -2859,90 +2838,103 @@ public sealed class Plugin : IDalamudPlugin
         SaveMaps();
     }
 
-    private void TickPairing()
+    private void StartOnlineDuel()
     {
-        if (pairSession == null || pairBusy || DateTimeOffset.UtcNow < nextPairPoll)
-            return;
-        if (!windowOpen && !cardOpen && !duelOpen)
-            return;
-
-        nextPairPoll = DateTimeOffset.UtcNow.AddSeconds(5);
-        _ = PollPairAsync();
+        if (!pairBusy)
+            _ = StartOnlineDuelAsync();
     }
 
-    private async Task CreatePairAsync()
+    private void JoinOnlineDuel(string code)
+    {
+        if (!pairBusy)
+            _ = JoinOnlineDuelAsync(code);
+    }
+
+    private async Task StartOnlineDuelAsync()
     {
         if (string.IsNullOrWhiteSpace(identityCardId))
         {
-            pairStatus = "Find your card first.";
+            duelWire.Notice = "Find your card first.";
             return;
         }
 
         pairBusy = true;
-        pairStatus = "Creating a pair code…";
+        duelWire.Busy = true;
+        duelWire.Notice = "Opening a lobby…";
         try
         {
             if (pairSession != null)
                 await pairing.LeaveAsync(pairSession, lifetime.Token);
 
-            var created = await pairing.CreateAsync(lifetime.Token);
+            var created = await pairing.CreateAsync(LocalDuelDeck(), lifetime.Token);
             await OnFramework(() =>
             {
                 pairSession = created.Token;
-                pairCode = created.Code;
                 PairStore.Save(created.Token);
                 announcedKey = "";
-                pairStatus = "Give this code to the other player.";
+                duelWire.Code = created.Code;
+                duelWire.Notice = "Give this code to the other player.";
             });
             await AnnouncePairAsync();
+            await PollDuelAsync();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            await OnFramework(() => pairStatus = "Could not reach the pairing server.");
-            Log.Warning("PetoDex could not create a pair code.");
+            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not reach the lobby server.");
+            Log.Warning("PetoDex could not open a duel lobby.");
         }
         finally
         {
             pairBusy = false;
+            duelWire.Busy = false;
         }
     }
 
-    private async Task JoinPairAsync(string code)
+    private async Task JoinOnlineDuelAsync(string code)
     {
         if (string.IsNullOrWhiteSpace(identityCardId))
         {
-            pairStatus = "Find your card first.";
+            duelWire.Notice = "Find your card first.";
             return;
         }
 
         pairBusy = true;
-        pairStatus = "Joining…";
+        duelWire.Busy = true;
+        duelWire.Notice = "Joining…";
         try
         {
-            var session = await pairing.JoinAsync(code, lifetime.Token);
+            if (pairSession != null)
+                await pairing.LeaveAsync(pairSession, lifetime.Token);
+
+            var session = await pairing.JoinAsync(code, LocalDuelDeck(), lifetime.Token);
             await OnFramework(() =>
             {
                 pairSession = session;
-                pairCode = "";
                 PairStore.Save(session);
                 announcedKey = "";
-                pairStatus = "Paired. Waiting for the other character.";
+                duelWire.Notice = "Joined. Waiting for both cards.";
             });
             await AnnouncePairAsync();
-            await PollPairAsync();
+            await PollDuelAsync();
         }
         catch (Exception ex)
         {
-            await OnFramework(() => pairStatus = ex is InvalidOperationException ? ex.Message : "Could not reach the pairing server.");
-            Log.Warning("PetoDex could not join a pair.");
+            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not reach the lobby server.");
+            Log.Warning("PetoDex could not join a duel lobby.");
         }
         finally
         {
             pairBusy = false;
+            duelWire.Busy = false;
         }
     }
 
-    private async Task LeavePairAsync()
+    private void LeaveLobby()
+    {
+        _ = LeaveLobbyAsync();
+    }
+
+    private async Task LeaveLobbyAsync()
     {
         var session = pairSession;
         pairBusy = true;
@@ -2953,7 +2945,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         catch (Exception)
         {
-            Log.Warning("PetoDex could not leave the pair cleanly.");
+            Log.Warning("PetoDex could not leave the lobby cleanly.");
         }
         finally
         {
@@ -2961,42 +2953,10 @@ public sealed class Plugin : IDalamudPlugin
             {
                 PairStore.Clear();
                 pairSession = null;
-                pairCode = "";
                 announcedKey = "";
-                pairStatus = "Not paired with another plugin.";
                 pairPartner = "";
                 duelWire.Clear();
                 pairBusy = false;
-            });
-        }
-    }
-
-    private async Task PollPairAsync()
-    {
-        var session = pairSession;
-        if (session == null)
-            return;
-
-        try
-        {
-            await AnnouncePairAsync();
-            var state = await pairing.StatusAsync(session, lifetime.Token);
-            await OnFramework(() => ApplyPairStatus(state));
-        }
-        catch (Exception ex)
-        {
-            await OnFramework(() =>
-            {
-                if (ex is InvalidOperationException && ex.Message == "Pair again.")
-                {
-                    PairStore.Clear();
-                    pairSession = null;
-                    pairCode = "";
-                    pairStatus = "Pairing expired. Create a new code.";
-                    return;
-                }
-
-                pairStatus = "Pairing server is unavailable.";
             });
         }
     }
@@ -3026,44 +2986,12 @@ public sealed class Plugin : IDalamudPlugin
         announcedKey = key;
     }
 
-    private void ApplyPairStatus(PairingClient.Status state)
-    {
-        if (!state.Paired)
-        {
-            pairCode = state.Code ?? pairCode;
-            pairStatus = pairCode.Length > 0 ? "Give this code to the other player." : "Waiting for the other player.";
-            return;
-        }
-
-        pairCode = "";
-        if (state.Partner == null || state.Partner.Name.Length == 0 || state.Partner.World.Length == 0 || state.Partner.CardId.Length == 0)
-        {
-            pairStatus = "Paired. Waiting for the other character.";
-            return;
-        }
-
-        var key = Key(state.Partner.Name, state.Partner.World);
-        var existing = maps.FirstOrDefault(entry => entry.Key == key);
-        if (existing == null || existing.CardId != state.Partner.CardId)
-        {
-            maps.RemoveAll(entry => entry.Key == key);
-            maps.Add(new MapEntry(state.Partner.Name, state.Partner.World, state.Partner.CardId));
-            SaveMaps();
-        }
-
-        pairPartner = state.Partner.CardName;
-        duelWire.Partner = pairPartner;
-        pairStatus = "Paired with " + state.Partner.CardName + ".";
-    }
-
     private void TickDuel()
     {
-        if (pairSession == null || duelPolling || duelWire.Busy || DateTimeOffset.UtcNow < nextDuelPoll)
-            return;
-        if (!duelOpen && !windowOpen)
+        if (!duelOpen || pairSession == null || duelPolling || duelWire.Busy || DateTimeOffset.UtcNow < nextDuelPoll)
             return;
 
-        nextDuelPoll = DateTimeOffset.UtcNow.AddSeconds(1);
+        nextDuelPoll = DateTimeOffset.UtcNow.AddSeconds(duelWire.Live ? 1 : 2);
         _ = PollDuelAsync();
     }
 
@@ -3076,13 +3004,26 @@ public sealed class Plugin : IDalamudPlugin
         duelPolling = true;
         try
         {
+            await AnnouncePairAsync();
             var table = await pairing.DuelStateAsync(session, lifetime.Token);
             await OnFramework(() => ApplyDuelTable(table));
         }
         catch (Exception ex)
         {
             Log.Warning("PetoDex could not read the duel. {Kind}.", ex.GetType().Name);
-            await OnFramework(() => duelWire.Notice = "Could not reach the duel.");
+            await OnFramework(() =>
+            {
+                if (ex is InvalidOperationException && ex.Message == "Pair again.")
+                {
+                    PairStore.Clear();
+                    pairSession = null;
+                    announcedKey = "";
+                    duelWire.Clear("Lobby expired. Start a new online duel.");
+                    return;
+                }
+
+                duelWire.Notice = "Could not reach the duel.";
+            });
         }
         finally
         {
@@ -3094,8 +3035,25 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (!table.Paired)
         {
-            duelWire.Clear();
+            PairStore.Clear();
+            pairSession = null;
+            announcedKey = "";
+            duelWire.Clear("Lobby expired. Start a new online duel.");
             return;
+        }
+
+        if (table.Partner != null && table.Partner.Name.Length > 0 && table.Partner.World.Length > 0 && table.Partner.CardId.Length > 0)
+        {
+            var key = Key(table.Partner.Name, table.Partner.World);
+            var existing = maps.FirstOrDefault(entry => entry.Key == key);
+            if (existing == null || existing.CardId != table.Partner.CardId)
+            {
+                maps.RemoveAll(entry => entry.Key == key);
+                maps.Add(new MapEntry(table.Partner.Name, table.Partner.World, table.Partner.CardId));
+                SaveMaps();
+            }
+
+            pairPartner = table.Partner.CardName;
         }
 
         duelWire.Partner = pairPartner;
@@ -3105,98 +3063,11 @@ public sealed class Plugin : IDalamudPlugin
             duelWire.Start(table);
         else
             duelWire.ReadLobby(table);
-
-        if (table.Incoming)
-            pairStatus = (pairPartner.Length > 0 ? pairPartner : "Your partner") + " challenged you to a duel.";
-    }
-
-    private void ChallengeDuel()
-    {
-        if (!duelWire.Busy)
-            _ = ChallengeDuelAsync();
-    }
-
-    private async Task ChallengeDuelAsync()
-    {
-        var session = pairSession;
-        var deck = LocalDuelDeck();
-        if (session == null)
-        {
-            duelWire.Notice = "Pair with another player first.";
-            return;
-        }
-
-        duelWire.Busy = true;
-        try
-        {
-            await pairing.DuelOfferAsync(session, deck, lifetime.Token);
-            var table = await pairing.DuelStateAsync(session, lifetime.Token);
-            await OnFramework(() => ApplyDuelTable(table));
-        }
-        catch (Exception ex)
-        {
-            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not challenge.");
-        }
-        finally
-        {
-            duelWire.Busy = false;
-        }
-    }
-
-    private void AcceptDuel()
-    {
-        if (!duelWire.Busy)
-            _ = AcceptDuelAsync();
-    }
-
-    private async Task AcceptDuelAsync()
-    {
-        var session = pairSession;
-        var deck = LocalDuelDeck();
-        if (session == null)
-        {
-            duelWire.Notice = "Pair with another player first.";
-            return;
-        }
-
-        duelWire.Busy = true;
-        try
-        {
-            await pairing.DuelAcceptAsync(session, deck, lifetime.Token);
-            var table = await pairing.DuelStateAsync(session, lifetime.Token);
-            await OnFramework(() => ApplyDuelTable(table));
-        }
-        catch (Exception ex)
-        {
-            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not accept the duel.");
-        }
-        finally
-        {
-            duelWire.Busy = false;
-        }
-    }
-
-    private void LeaveDuel()
-    {
-        _ = LeaveDuelAsync();
     }
 
     private async Task LeaveDuelAsync()
     {
-        var session = pairSession;
-        try
-        {
-            if (session != null)
-                await pairing.DuelEndAsync(session, lifetime.Token);
-        }
-        catch (Exception)
-        {
-            Log.Warning("PetoDex could not close the duel cleanly.");
-        }
-        finally
-        {
-            await OnFramework(() => duelWire.Clear());
-        }
+        await LeaveLobbyAsync();
     }
 
     private bool SendDuelMove(DuelMove move)

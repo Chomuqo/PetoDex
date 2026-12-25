@@ -30,10 +30,11 @@ internal sealed class DuelUi
     private DuelMatch? match;
     private bool networked;
     private DuelWire? wire;
-    private Action? onChallenge;
-    private Action? onAccept;
+    private Action? onStartOnline;
+    private Action<string>? onJoinOnline;
     private Action? onDecline;
     private Func<DuelMove, bool>? onMove;
+    private string lobbyJoin = "";
     private string youKey = "shia";
     private string foeKey = "cecilia";
     private int localSeat;
@@ -54,11 +55,11 @@ internal sealed class DuelUi
     private DuelCard? hoverCard;
     private DuelPiece? hoverPiece;
     private bool hoverBack;
-    public void Draw(ref bool open, CardFonts fonts, IDalamudTextureWrap? seal, DuelWire? net, Action challenge, Action accept, Action decline, Func<DuelMove, bool> move)
+    public void Draw(ref bool open, CardFonts fonts, IDalamudTextureWrap? seal, DuelWire? net, Action startOnline, Action<string> joinOnline, Action decline, Func<DuelMove, bool> move)
     {
         wire = net;
-        onChallenge = challenge;
-        onAccept = accept;
+        onStartOnline = startOnline;
+        onJoinOnline = joinOnline;
         onDecline = decline;
         onMove = move;
         localSeat = net?.Live == true ? net.LocalSeat : 0;
@@ -221,7 +222,7 @@ internal sealed class DuelUi
 
     public void Close()
     {
-        if (networked)
+        if (networked || wire?.InLobby == true || wire?.Live == true)
             onDecline?.Invoke();
         match = null;
         networked = false;
@@ -266,28 +267,38 @@ internal sealed class DuelUi
         ImGui.BeginChild("##duel-lobby", new Vector2(width, 0f), false, ImGuiWindowFlags.NoBackground);
         try
         {
-            Caption("PAIR");
+            Caption("ONLINE");
             if (wire != null && wire.Notice.Length > 0)
                 ImGui.TextColored(Mute, wire.Notice);
             else
-                ImGui.TextColored(Mute, "Challenge the player you are paired with.");
+                ImGui.TextColored(Mute, "Start a lobby, or join one with a code.");
             ImGui.Dummy(new Vector2(0f, 8f * scale));
 
-            if (wire?.Incoming == true)
+            if (wire?.InLobby == true)
             {
-                if (ThemedButton("Accept duel", new Vector2(-1f, 38f * scale), primary: true))
-                    onAccept?.Invoke();
-                if (ThemedButton("Decline", new Vector2(-1f, 36f * scale), primary: false))
+                ImGui.TextColored(InkSoft, "Seat 1");
+                ImGui.TextColored(Gold, wire.LocalSeat == 0 ? "You" : (wire.Partner.Length > 0 ? wire.Partner : "Host"));
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                ImGui.TextColored(InkSoft, "Seat 2");
+                ImGui.TextColored(Gold, wire.Seated ? (wire.LocalSeat == 1 ? "You" : (wire.Partner.Length > 0 ? wire.Partner : "Joined")) : "Waiting");
+                if (wire.Code.Length > 0)
+                {
+                    ImGui.Dummy(new Vector2(0f, 8f * scale));
+                    ImGui.TextColored(Gold, "Code: " + wire.Code);
+                }
+                ImGui.Dummy(new Vector2(0f, 8f * scale));
+                if (ThemedButton("Leave lobby", new Vector2(-1f, 36f * scale), primary: false))
                     onDecline?.Invoke();
             }
-            else if (wire?.Waiting == true)
+            else
             {
-                if (ThemedButton("Cancel challenge", new Vector2(-1f, 36f * scale), primary: false))
-                    onDecline?.Invoke();
-            }
-            else if (ThemedButton("Challenge partner", new Vector2(-1f, 38f * scale), primary: true))
-            {
-                onChallenge?.Invoke();
+                if (ThemedButton("Start online duel", new Vector2(-1f, 38f * scale), primary: true))
+                    onStartOnline?.Invoke();
+                ImGui.Dummy(new Vector2(0f, 6f * scale));
+                ImGui.SetNextItemWidth(-1f);
+                ImGui.InputTextWithHint("##lobby-join", "Enter lobby code", ref lobbyJoin, 8);
+                if (ThemedButton("Join lobby", new Vector2(-1f, 36f * scale), primary: false))
+                    onJoinOnline?.Invoke(lobbyJoin);
             }
 
             ImGui.Dummy(new Vector2(0f, 16f * scale));

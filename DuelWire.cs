@@ -7,9 +7,12 @@ internal sealed class DuelWire
     public int Applied { get; private set; }
     public bool Incoming { get; private set; }
     public bool Waiting { get; private set; }
+    public bool Seated { get; private set; }
     public bool Busy { get; set; }
     public string Notice { get; set; } = "";
     public string Partner { get; set; } = "";
+    public string Code { get; set; } = "";
+    public bool InLobby => Code.Length > 0 || Seated || Waiting;
 
     public bool Live => Match != null;
 
@@ -19,7 +22,9 @@ internal sealed class DuelWire
         Applied = 0;
         Incoming = false;
         Waiting = false;
+        Seated = false;
         Busy = false;
+        Code = "";
         Notice = notice;
     }
 
@@ -27,13 +32,19 @@ internal sealed class DuelWire
     {
         Incoming = table.Incoming;
         Waiting = table.Waiting;
+        Seated = table.Seated;
         LocalSeat = table.Seat;
+        Code = table.Code ?? "";
+        if (table.Partner != null && table.Partner.CardName.Length > 0)
+            Partner = table.Partner.CardName;
         if (table.Status == "idle" && Match != null)
             Clear("The other player left the duel.");
-        else if (table.Status == "invited" && table.Incoming)
-            Notice = (Partner.Length > 0 ? Partner : "Your partner") + " challenged you.";
-        else if (table.Status == "invited" && table.Waiting)
-            Notice = "Waiting for them to accept.";
+        else if (table.Status == "lobby" && !table.Seated && Code.Length > 0)
+            Notice = "Give this code to the other player.";
+        else if (table.Status == "lobby" && !table.Seated)
+            Notice = "Lobby code expired. Start a new online duel.";
+        else if (table.Status == "lobby")
+            Notice = "Both seats are filled. Starting the duel.";
     }
 
     public bool Start(PairingClient.DuelTable table)

@@ -25,7 +25,6 @@ internal static class CompanionUi
     public readonly record struct DeckView(string? CardId, string OwnerName, IReadOnlyList<Deck.Card> Cards, bool Loading);
 
     private static int tab;
-    private static string pairJoin = "";
 
     public static void OpenOptions() => tab = 2;
 
@@ -44,12 +43,7 @@ internal static class CompanionUi
         Action onCollection,
         Action onDuel,
         string identity,
-        Action onFindCard,
-        string pairStatus,
-        string pairCode,
-        Action onCreatePair,
-        Action<string> onJoinPair,
-        Action onLeavePair)
+        Action onFindCard)
     {
         var scale = CardFace.ScreenScale;
         ImGui.SetNextWindowSize(new Vector2(420f, 620f) * scale, ImGuiCond.FirstUseEver);
@@ -91,7 +85,7 @@ internal static class CompanionUi
                             if (!paired)
                                 DrawPairing(ref code, busy, onPair, scale);
                             else
-                                DrawHome(busy, onRefresh, onDisconnect, onCollection, onDuel, identity, onFindCard, pairStatus, pairCode, onCreatePair, onJoinPair, onLeavePair, scale);
+                                DrawHome(busy, onRefresh, onDisconnect, onCollection, onDuel, identity, onFindCard, scale);
                         }
                         finally
                         {
@@ -306,17 +300,12 @@ internal static class CompanionUi
         Action onDuel,
         string identity,
         Action onFindCard,
-        string pairStatus,
-        string pairCode,
-        Action onCreatePair,
-        Action<string> onJoinPair,
-        Action onLeavePair,
         float scale)
     {
         DrawTabs(scale);
         ImGui.Dummy(new Vector2(0f, 10f * scale));
         if (tab == 1)
-            DrawPair(busy, identity, onFindCard, pairStatus, pairCode, onCreatePair, onJoinPair, onLeavePair, scale);
+            DrawPair(busy, identity, onFindCard, scale);
         else if (tab == 2)
             DrawOptions(busy, onRefresh, onDisconnect, scale);
         else
@@ -325,7 +314,7 @@ internal static class CompanionUi
 
     private static void DrawTabs(float scale)
     {
-        var labels = new[] { "Home", "Pair", "Options" };
+        var labels = new[] { "Home", "Card", "Options" };
         var width = (ImGui.GetContentRegionAvail().X - 16f * scale) / 3f;
         for (var i = 0; i < labels.Length; i++)
         {
@@ -351,11 +340,6 @@ internal static class CompanionUi
         bool busy,
         string identity,
         Action onFindCard,
-        string pairStatus,
-        string pairCode,
-        Action onCreatePair,
-        Action<string> onJoinPair,
-        Action onLeavePair,
         float scale)
     {
         Caption("YOU");
@@ -363,21 +347,9 @@ internal static class CompanionUi
         ImGui.Dummy(new Vector2(0f, 4f * scale));
         if (GoldButton("Find my card", new Vector2(-1f, 32f * scale), primary: true) && !busy)
             onFindCard();
-
         ImGui.Dummy(new Vector2(0f, 12f * scale));
-        Caption("PAIR");
-        ImGui.TextWrapped(pairStatus);
-        if (pairCode.Length > 0)
-            ImGui.TextColored(Gold, "Code: " + pairCode);
-        ImGui.Dummy(new Vector2(0f, 4f * scale));
-        if (GoldButton("Create pair code", new Vector2(-1f, 32f * scale), primary: true) && !busy)
-            onCreatePair();
-        ImGui.SetNextItemWidth(-1f);
-        ImGui.InputTextWithHint("##pair-join", "Enter pair code", ref pairJoin, 8);
-        if (GoldButton("Join pair", new Vector2(-1f, 32f * scale), primary: false) && !busy)
-            onJoinPair(pairJoin);
-        if (GoldButton("Leave pair", new Vector2(-1f, 28f * scale), primary: false) && !busy)
-            onLeavePair();
+        Caption("ONLINE");
+        ImGui.TextWrapped("Find your card, then start or join an online duel from the Duel window.");
     }
 
     private static void DrawOptions(bool busy, Action onRefresh, Action onDisconnect, float scale)
