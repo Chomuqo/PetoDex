@@ -123,19 +123,26 @@ internal static class CollectionBook
         ImGui.BeginChild("##gallery", new Vector2(-1f, ImGui.GetContentRegionAvail().Y - 8f), false, ImGuiWindowFlags.NoBackground);
         try
         {
+            var tileWidth = CardFace.Width * PreviewScale;
+            var tileHeight = CardFace.Height * PreviewScale;
+            var gap = 12f * CardFace.ScreenScale;
+            var columns = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tileWidth + gap)));
+            var general = DeckBook.General()[0];
+            if (DrawDeckPreview(fonts, seal, default, general, "General", null, 0, 0, new Vector2(tileWidth, tileHeight)))
+            {
+                openDeckId = DeckBook.GeneralId;
+                onOpenDeck(DeckBook.GeneralId);
+            }
+
             if (cards.Count == 0)
             {
                 ImGui.TextColored(Mute, "No main cards are available.");
                 return;
             }
 
-            var tileWidth = CardFace.Width * PreviewScale;
-            var tileHeight = CardFace.Height * PreviewScale;
-            var gap = 12f * CardFace.ScreenScale;
-            var columns = Math.Max(1, (int)(ImGui.GetContentRegionAvail().X / (tileWidth + gap)));
             for (var i = 0; i < cards.Count; i++)
             {
-                if (i % columns != 0)
+                if ((i + 1) % columns != 0)
                     ImGui.SameLine(0f, gap);
 
                 var id = cards[i].Id ?? "";
@@ -173,7 +180,8 @@ internal static class CollectionBook
         if (openDeckId == null)
             return;
 
-        var owner = "Unknown";
+        var generalDeck = openDeckId == DeckBook.GeneralId;
+        var owner = generalDeck ? "General" : "Unknown";
         foreach (var card in cards)
         {
             if (card.Id == openDeckId)
@@ -191,9 +199,9 @@ internal static class CollectionBook
 
         using (fonts.Name.Push())
             ImGui.TextColored(Gold, owner);
-        ImGui.TextColored(Mute, "This character's deck. Open a card to view it.");
+        ImGui.TextColored(Mute, generalDeck ? "Lands that belong to no character. Open a card to view it." : "This character's deck. Open a card to view it.");
 
-        if (deck.CardId != openDeckId || deck.Loading || deck.Cards.Count == 0 || cardJson == null)
+        if (deck.CardId != openDeckId || deck.Loading || deck.Cards.Count == 0 || (!generalDeck && cardJson == null))
         {
             ImGui.TextColored(Mute, busy || deck.Loading ? "Opening this deck…" : "This deck is still closed.");
             if (!deck.Loading && GoldButton("Open deck", true))
@@ -214,7 +222,7 @@ internal static class CollectionBook
                     ImGui.SameLine(0f, gap);
 
                 var card = deck.Cards[i];
-                if (!DrawDeckPreview(fonts, seal, cardJson.Value, card, owner, art, artWidth, artHeight, new Vector2(tileWidth, tileHeight)))
+                if (!DrawDeckPreview(fonts, seal, cardJson ?? default, card, owner, art, artWidth, artHeight, new Vector2(tileWidth, tileHeight)))
                     continue;
 
                 if (card.General)

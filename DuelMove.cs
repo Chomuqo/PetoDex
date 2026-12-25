@@ -32,16 +32,15 @@ internal sealed class DuelMove
     {
         return Op switch
         {
-            "summon" => match.NormalSummon(Hand, Defense),
-            "set" => match.SetFromHand(Hand),
-            "activateHand" => match.ActivateHand(Hand),
-            "activateField" => match.ActivateField(Monster, Zone),
-            "position" => match.ChangePosition(Zone),
-            "battle" => match.EnterBattle(),
-            "attack" => match.Attack(Zone),
-            "fusion" => match.FusionSummon(),
-            "end" => match.EndTurn(),
-            "choose" => match.Choose(Choice),
+            "land" => match.PlayLand(Seat, Hand),
+            "beginAttack" => match.BeginAttack(Seat),
+            "tap" => match.TapLand(Seat, Zone),
+            "cast" => match.Cast(Seat, Hand, Defense),
+            "attack" => match.DeclareAttack(Seat, Zone),
+            "block" => match.DeclareBlock(Seat, Zone, Hand),
+            "pass" => match.Pass(Seat),
+            "heart" => match.ActivateHeart(Seat, Zone),
+            "choose" => match.Choose(Seat, Choice),
             _ => false,
         };
     }

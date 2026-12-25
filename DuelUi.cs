@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures.TextureWraps;
@@ -20,6 +21,11 @@ internal sealed class DuelUi
     private static readonly Vector4 Cream = Rgb(0xED, 0xCE, 0xA2);
     private static readonly Vector4 CreamInk = Rgb(0x26, 0x19, 0x26);
     private static readonly Vector4 Border = Rgb(0x8D, 0x73, 0x54);
+    private static readonly Vector4 Felt = Rgb(0x1A, 0x24, 0x22);
+    private static readonly Vector4 FeltDeep = Rgb(0x12, 0x1A, 0x18);
+    private static readonly Vector4 Wood = Rgb(0x4A, 0x30, 0x1E);
+    private static readonly Vector4 WoodDeep = Rgb(0x2C, 0x1C, 0x12);
+    private static readonly Vector4 LifeRed = Rgb(0xD4, 0x6A, 0x72);
 
     private DuelMatch? match;
     private bool networked;
@@ -32,21 +38,22 @@ internal sealed class DuelUi
     private string foeKey = "cecilia";
     private int localSeat;
     private int handPick = -1;
-    private int monsterPick = -1;
-    private int spellPick = -1;
+    private int fieldPick = -1;
+    private int blockPick = -1;
     private float aiWait;
     private string notice = "";
     private bool placed;
     private bool arenaPlaced;
     private float fieldScale = 0.22f;
     private float handScale = 0.26f;
+    private float fieldRow = 120f;
+    private float handRow = 140f;
     private float uiScale = 1f;
     private float leftWidth = 168f;
     private float rightWidth = 220f;
     private DuelCard? hoverCard;
     private DuelPiece? hoverPiece;
     private bool hoverBack;
-
     public void Draw(ref bool open, CardFonts fonts, IDalamudTextureWrap? seal, DuelWire? net, Action challenge, Action accept, Action decline, Func<DuelMove, bool> move)
     {
         wire = net;
@@ -98,41 +105,52 @@ internal sealed class DuelUi
         if (!open)
             Close();
 
-        var origin = ImGui.GetWindowPos();
-        var size = ImGui.GetWindowSize();
-        if (match != null && !arenaPlaced)
+        try
         {
-            ImGui.SetWindowSize(new Vector2(wide, tall));
-            arenaPlaced = true;
-        }
-
-        DrawChassis(origin, size, fonts, seal);
-        using (fonts.Ui.Push())
-        {
-            ImGui.SetWindowFontScale(CardFace.ScreenFontBoost);
-            ImGui.SetCursorPos(new Vector2(22f, 78f) * screen);
-            ImGui.BeginChild("##duel-body", new Vector2(size.X - 44f * screen, size.Y - 100f * screen), false, ImGuiWindowFlags.NoBackground);
-            try
+            var origin = ImGui.GetWindowPos();
+            var size = ImGui.GetWindowSize();
+            if (match != null && !arenaPlaced)
             {
-                uiScale = screen;
-                MeasureScale();
-                if (match == null)
-                    DrawLobby();
-                else
-                    DrawMatch(fonts, seal);
+                ImGui.SetWindowSize(new Vector2(wide, tall));
+                arenaPlaced = true;
             }
-            finally
+            else if (match == null && arenaPlaced)
             {
-                ImGui.EndChild();
+                ImGui.SetWindowSize(lobby);
+                arenaPlaced = false;
             }
 
-            Drag(origin, size);
-            DrawClose(origin, size, fonts, ref open);
-            ImGui.SetWindowFontScale(1f);
+            DrawChassis(origin, size, fonts, seal);
+            using (fonts.Ui.Push())
+            {
+                ImGui.SetWindowFontScale(CardFace.ScreenFontBoost);
+                ImGui.SetCursorPos(new Vector2(22f, 78f) * screen);
+                ImGui.BeginChild("##duel-body", new Vector2(size.X - 44f * screen, size.Y - 100f * screen), false, ImGuiWindowFlags.NoBackground);
+                try
+                {
+                    uiScale = screen;
+                    MeasureScale();
+                    if (match == null)
+                        DrawLobby();
+                    else
+                        DrawMatch(fonts, seal);
+                }
+                finally
+                {
+                    ImGui.EndChild();
+                }
+
+                Drag(origin, size);
+                DrawClose(origin, size, fonts, ref open);
+                ImGui.SetWindowFontScale(1f);
+            }
+            if (!open)
+                Close();
         }
-        if (!open)
-            Close();
-        ImGui.End();
+        finally
+        {
+            ImGui.End();
+        }
     }
 
     private void MeasureScale()
@@ -148,20 +166,57 @@ internal sealed class DuelUi
         var stat = 14f * uiScale + spacing;
         var chrome = match == null
             ? 140f * uiScale
-            : line * 3f + 64f * uiScale + stat * 4f + spacing * 6f + 18f * uiScale;
+            : line * 8f + 64f * uiScale + stat * 4f + spacing * 8f + 24f * uiScale;
+        var body = Math.Max(180f, avail.Y - chrome);
+        FitBoard(body, center, handCount);
+    }
+
+    private void FitBoard(float body, float center, int handCount)
+    {
+        var handByWidth = (center - 20f * uiScale) / (Math.Max(1, handCount) * DeckCard.Width);
+        var handByHeight = body * 0.32f / DeckCard.Height;
+        handScale = Math.Clamp(MathF.Min(handByHeight, handByWidth), 0.12f, 2.4f * uiScale);
+        handRow = DeckCard.Height * handScale;
+
+        fieldRow = Math.Max(48f, (body - handRow) / 4f);
+        fieldScale = Math.Clamp(fieldRow / DeckCard.Height, 0.10f, 2.4f * uiScale);
+        fieldRow = DeckCard.Height * fieldScale;
+
+        var leftover = body - handRow - fieldRow * 4f;
+        if (leftover > 4f)
+        {
+            fieldScale = Math.Clamp((fieldRow + leftover / 4f) / DeckCard.Height, fieldScale, 2.4f * uiScale);
+            fieldRow = DeckCard.Height * fieldScale;
+            leftover = body - handRow - fieldRow * 4f;
+        }
+
+        if (leftover > 4f)
+        {
+            var grown = Math.Min(handByWidth, (handRow + leftover) / DeckCard.Height);
+            handScale = Math.Clamp(grown, handScale, 2.4f * uiScale);
+            handRow = DeckCard.Height * handScale;
+        }
+    }
+
+    private void MeasureBoard(DuelMatch game)
+    {
+        var avail = ImGui.GetContentRegionAvail();
+        var line = ImGui.GetTextLineHeightWithSpacing();
+        var spacing = ImGui.GetStyle().ItemSpacing.Y;
+        var extra = 0;
+        if (game.Stack.Count > 0)
+            extra++;
+        if (game.DrawGame || game.Winner != null)
+            extra++;
+        if (notice.Length > 0 || (networked && wire != null && wire.Notice.Length > 0))
+            extra++;
+        if (game.LastError.Length > 0)
+            extra++;
+
+        var cast = game.Waiting != null ? Math.Max(54f, fieldRow * 0.42f) : 0f;
+        var chrome = 38f * uiScale * 2f + 22f * uiScale * 2f + 18f * uiScale * 4f + 30f * uiScale + 52f * uiScale + cast + line * extra + spacing * 8f + 18f * uiScale;
         var body = Math.Max(160f, avail.Y - chrome);
-        var spellShare = 0.58f;
-        var fieldUnits = 2f + 2f * spellShare;
-        var handUnits = 1.15f;
-        var unit = body / (fieldUnits + handUnits);
-
-        var fieldByHeight = unit / DeckCard.Height;
-        var fieldByWidth = (center - 28f * uiScale) / (5f * DeckCard.Width);
-        fieldScale = Math.Clamp(MathF.Min(fieldByHeight, fieldByWidth), 0.10f, 1.6f * uiScale);
-
-        var handByHeight = unit * handUnits / DeckCard.Height;
-        var handByWidth = (center - 20f * uiScale) / (handCount * DeckCard.Width);
-        handScale = Math.Clamp(MathF.Min(handByHeight, handByWidth), 0.10f, 1.8f * uiScale);
+        FitBoard(body, avail.X, game.Sides[localSeat].Hand.Count);
     }
 
     public void Close()
@@ -171,17 +226,40 @@ internal sealed class DuelUi
         match = null;
         networked = false;
         handPick = -1;
-        monsterPick = -1;
-        spellPick = -1;
+        fieldPick = -1;
+        blockPick = -1;
         notice = "";
         hoverCard = null;
         hoverPiece = null;
         hoverBack = false;
     }
 
+    private void StartPractice()
+    {
+        match = DuelMatch.Start(DuelDeck.Practice(youKey), DuelDeck.Practice(foeKey), Environment.TickCount);
+        networked = false;
+        localSeat = 0;
+        handPick = -1;
+        fieldPick = -1;
+        blockPick = -1;
+        notice = "";
+        aiWait = 0.4f;
+        arenaPlaced = false;
+    }
+
+    private float LobbyScale()
+    {
+        var avail = ImGui.GetContentRegionAvail();
+        var byWidth = avail.X / 560f;
+        var byHeight = avail.Y / 640f;
+        return Math.Clamp(MathF.Min(MathF.Max(uiScale, MathF.Min(byWidth, byHeight)), 2.4f * uiScale), uiScale, 2.6f);
+    }
+
     private void DrawLobby()
     {
-        var width = Math.Min(420f * uiScale, ImGui.GetContentRegionAvail().X);
+        var scale = LobbyScale();
+        ImGui.SetWindowFontScale(CardFace.ScreenFontBoost * (scale / Math.Max(uiScale, 0.01f)));
+        var width = Math.Min(520f * scale, ImGui.GetContentRegionAvail().X - 16f * scale);
         var pad = Math.Max(0f, (ImGui.GetContentRegionAvail().X - width) * 0.5f);
         if (pad > 0f)
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + pad);
@@ -193,61 +271,62 @@ internal sealed class DuelUi
                 ImGui.TextColored(Mute, wire.Notice);
             else
                 ImGui.TextColored(Mute, "Challenge the player you are paired with.");
-            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
+            ImGui.Dummy(new Vector2(0f, 8f * scale));
 
             if (wire?.Incoming == true)
             {
-                if (ThemedButton("Accept duel", new Vector2(-1f, 34f * uiScale), primary: true))
+                if (ThemedButton("Accept duel", new Vector2(-1f, 38f * scale), primary: true))
                     onAccept?.Invoke();
-                if (ThemedButton("Decline", new Vector2(-1f, 32f * uiScale), primary: false))
+                if (ThemedButton("Decline", new Vector2(-1f, 36f * scale), primary: false))
                     onDecline?.Invoke();
             }
             else if (wire?.Waiting == true)
             {
-                if (ThemedButton("Cancel challenge", new Vector2(-1f, 32f * uiScale), primary: false))
+                if (ThemedButton("Cancel challenge", new Vector2(-1f, 36f * scale), primary: false))
                     onDecline?.Invoke();
             }
-            else if (ThemedButton("Challenge partner", new Vector2(-1f, 34f * uiScale), primary: true))
+            else if (ThemedButton("Challenge partner", new Vector2(-1f, 38f * scale), primary: true))
             {
                 onChallenge?.Invoke();
             }
 
-            ImGui.Dummy(new Vector2(0f, 16f * uiScale));
+            ImGui.Dummy(new Vector2(0f, 16f * scale));
             Caption("PRACTICE");
-            ImGui.TextColored(Mute, "Local game only. The other seat is a practice opponent.");
-            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width);
+            ImGui.TextColored(Mute, "Third Edition rules. Devotion, Independence, Impulse, Kinship, Authority.");
+            ImGui.PopTextWrapPos();
+            ImGui.Dummy(new Vector2(0f, 8f * scale));
             ImGui.TextColored(InkSoft, "Your deck");
-            DeckPick("you", ref youKey);
-            ImGui.Dummy(new Vector2(0f, 8f * uiScale));
+            DeckPick("you", ref youKey, scale);
+            ImGui.Dummy(new Vector2(0f, 8f * scale));
             ImGui.TextColored(InkSoft, "Opponent deck");
-            DeckPick("foe", ref foeKey);
-            ImGui.Dummy(new Vector2(0f, 12f * uiScale));
-            if (ThemedButton("Start duel", new Vector2(-1f, 34f * uiScale), primary: true))
-            {
-                match = DuelMatch.Start(DuelDeck.Practice(youKey), DuelDeck.Practice(foeKey), Environment.TickCount);
-                networked = false;
-                localSeat = 0;
-                handPick = -1;
-                monsterPick = -1;
-                spellPick = -1;
-                notice = "";
-                aiWait = 0.4f;
-            }
+            DeckPick("foe", ref foeKey, scale);
+            ImGui.Dummy(new Vector2(0f, 12f * scale));
+            if (ThemedButton("Start duel", new Vector2(-1f, 38f * scale), primary: true))
+                StartPractice();
         }
         finally
         {
             ImGui.EndChild();
+            ImGui.SetWindowFontScale(CardFace.ScreenFontBoost);
         }
     }
 
-    private void DeckPick(string id, ref string key)
+    private void DeckPick(string id, ref string key, float scale)
     {
-        var width = (ImGui.GetContentRegionAvail().X - 8f * uiScale) * 0.5f;
-        if (Pick("Shia##" + id, new Vector2(width, 30f * uiScale), key == "shia"))
+        var gap = 8f * scale;
+        var height = 34f * scale;
+        var third = Math.Max(64f, (ImGui.GetContentRegionAvail().X - gap * 2f) / 3f);
+        if (Pick("Shia##" + id, new Vector2(third, height), key == "shia"))
             key = "shia";
-        ImGui.SameLine(0f, 8f * uiScale);
-        if (Pick("Cecilia##" + id, new Vector2(width, 30f * uiScale), key == "cecilia"))
+        ImGui.SameLine(0f, gap);
+        if (Pick("Cecilia##" + id, new Vector2(third, height), key == "cecilia"))
             key = "cecilia";
+        ImGui.SameLine(0f, gap);
+        if (Pick("Kiku##" + id, new Vector2(third, height), key == "kiku"))
+            key = "kiku";
+        if (Pick("Mock##" + id, new Vector2(third * 3f + gap * 2f, height), key == "mock"))
+            key = "mock";
     }
 
     private void DrawMatch(CardFonts fonts, IDalamudTextureWrap? seal)
@@ -259,48 +338,76 @@ internal sealed class DuelUi
         hoverPiece = null;
         hoverBack = false;
 
+        TickResolve(game);
+        DrawTable(seal);
+        var inset = 18f * uiScale;
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + inset);
         var height = ImGui.GetContentRegionAvail().Y;
         ImGui.BeginChild("##duel-left", new Vector2(leftWidth, height), false, ImGuiWindowFlags.NoBackground);
-        DrawActions(game);
-        ImGui.EndChild();
+        try
+        {
+            DrawActions(game);
+        }
+        finally
+        {
+            ImGui.EndChild();
+        }
 
         ImGui.SameLine(0f, 8f * uiScale);
-        var center = Math.Max(220f, ImGui.GetContentRegionAvail().X - rightWidth - 8f * uiScale);
+        var center = Math.Max(220f, ImGui.GetContentRegionAvail().X - rightWidth - inset - 8f * uiScale);
         ImGui.BeginChild("##duel-center", new Vector2(center, height), false, ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar);
-        var foe = 1 - localSeat;
-        ImGui.TextColored(Gold, game.Sides[foe].Name + "   LP " + game.Sides[foe].Life + "   hand " + game.Sides[foe].Hand.Count + "   deck " + game.Sides[foe].Deck.Count);
-        DrawRow(game, foe, monsters: true, fonts, seal, hidden: true);
-        DrawRow(game, foe, monsters: false, fonts, seal, hidden: true);
+        try
+        {
+            MeasureBoard(game);
+            var foe = 1 - localSeat;
+            DrawSeatBar(game, foe, fonts, seal);
+            DrawEssenceBar(game, foe);
+            DrawField(game, foe, fonts, seal, lands: true);
+            DrawField(game, foe, fonts, seal, lands: false);
 
-        ImGui.Dummy(new Vector2(0f, 6f * uiScale));
-        ImGui.TextColored(Gold, "Turn " + game.TurnNumber + "   " + game.Sides[game.Turn].Name + "   " + game.Phase);
-        if (game.Winner != null)
-            ImGui.TextColored(Gold, game.Sides[game.Winner.Value].Name + " wins.");
-        if (notice.Length > 0)
-            ImGui.TextColored(Mute, notice);
-        else if (networked && wire != null && wire.Notice.Length > 0)
-            ImGui.TextColored(Mute, wire.Notice);
-        if (game.LastError.Length > 0)
-            ImGui.TextColored(Rgb(0xE0, 0x8A, 0x8A), game.LastError);
+            DrawPhaseStrip(game);
+            DrawCasting(game, fonts);
+            if (game.Stack.Count > 0)
+                ImGui.TextColored(InkSoft, string.Join("  ·  ", game.Stack.Select(item => item.Card.Title)));
+            if (game.DrawGame)
+                ImGui.TextColored(Gold, "Draw.");
+            else if (game.Winner != null)
+                ImGui.TextColored(Gold, game.Sides[game.Winner.Value].Name + " wins.");
+            if (notice.Length > 0)
+                ImGui.TextColored(Mute, notice);
+            else if (networked && wire != null && wire.Notice.Length > 0)
+                ImGui.TextColored(Mute, wire.Notice);
+            if (game.LastError.Length > 0)
+                ImGui.TextColored(Rgb(0xE0, 0x8A, 0x8A), game.LastError);
 
-        DrawLog(game);
+            DrawLog(game);
 
-        ImGui.Dummy(new Vector2(0f, 6f * uiScale));
-        DrawRow(game, localSeat, monsters: false, fonts, seal, hidden: false);
-        DrawRow(game, localSeat, monsters: true, fonts, seal, hidden: false);
-        ImGui.TextColored(Gold, game.Sides[localSeat].Name + "   LP " + game.Sides[localSeat].Life + "   deck " + game.Sides[localSeat].Deck.Count);
-        DrawHand(game, fonts, seal);
-        ImGui.EndChild();
+            DrawField(game, localSeat, fonts, seal, lands: false);
+            DrawField(game, localSeat, fonts, seal, lands: true);
+            DrawSeatBar(game, localSeat, fonts, seal);
+            DrawEssenceBar(game, localSeat);
+            DrawHand(game, fonts, seal);
+        }
+        finally
+        {
+            ImGui.EndChild();
+        }
 
         ImGui.SameLine(0f, 8f * uiScale);
         ImGui.BeginChild("##duel-right", new Vector2(rightWidth, height), false, ImGuiWindowFlags.NoBackground);
-        DrawPreview(game, fonts, seal);
-        ImGui.EndChild();
+        try
+        {
+            DrawPreview(game, fonts, seal);
+        }
+        finally
+        {
+            ImGui.EndChild();
+        }
     }
 
     private void TickAi(DuelMatch game)
     {
-        var aiTurn = game.Winner == null && (game.Prompt?.Seat == 1 || (game.Prompt == null && game.Turn == 1));
+        var aiTurn = game.Winner == null && !game.DrawGame && (game.Prompt?.Seat == 1 || (game.Prompt == null && (game.Priority == 1 || (game.Declaring && ((game.Phase == DuelPhase.Attackers && game.Turn == 1) || (game.Phase == DuelPhase.Blockers && game.Turn == 0))))));
         if (!aiTurn)
             return;
 
@@ -313,71 +420,145 @@ internal sealed class DuelUi
         notice = "";
     }
 
-    private void DrawRow(DuelMatch game, int seat, bool monsters, CardFonts fonts, IDalamudTextureWrap? seal, bool hidden)
+    private void TickResolve(DuelMatch game)
     {
-        var zones = monsters ? game.Sides[seat].Monsters : game.Sides[seat].Spells;
-        var scale = monsters ? fieldScale : fieldScale * 0.58f;
+        if (networked || game.Waiting == null || game.Priority != localSeat || game.Prompt != null || game.Winner != null || game.DrawGame)
+            return;
+        if (CanRespond(game))
+            return;
+
+        aiWait -= ImGui.GetIO().DeltaTime;
+        if (aiWait > 0f)
+            return;
+
+        game.Pass(localSeat);
+        aiWait = 0.35f;
+    }
+
+    private bool CanRespond(DuelMatch game)
+    {
+        for (var i = 0; i < game.Sides[localSeat].Hand.Count; i++)
+        {
+            if (game.Sides[localSeat].Hand[i].Fast && game.CanCastNow(localSeat, i))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void DrawField(DuelMatch game, int seat, CardFonts fonts, IDalamudTextureWrap? seal, bool lands)
+    {
+        var field = game.Sides[seat].Field.Where(piece => (piece.Card.Kind == DuelKind.Land) == lands).ToList();
+        var scale = fieldScale;
         var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
-        var gap = Math.Max(6f, 10f * uiScale);
-        var row = size.X * 5f + gap * 4f;
+        var gap = Math.Max(6f, 8f * uiScale);
+        DrawRowMark(lands);
+        DrawZonePlate();
+        var rowTop = ImGui.GetCursorPosY();
+        if (field.Count == 0)
+        {
+            ImGui.Dummy(new Vector2(size.X, fieldRow));
+            return;
+        }
+
+        var fit = (ImGui.GetContentRegionAvail().X - gap * Math.Max(0, field.Count - 1)) / (field.Count * DeckCard.Width);
+        scale = Math.Clamp(MathF.Min(fieldScale, fit), 0.10f, 2.2f * uiScale);
+        size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
+        var row = size.X * field.Count + gap * (field.Count - 1);
         var pad = Math.Max(0f, (ImGui.GetContentRegionAvail().X - row) * 0.5f);
         if (pad > 0f)
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + pad);
-        for (var zone = 0; zone < zones.Length; zone++)
-        {
-            if (zone > 0)
-                ImGui.SameLine(0f, gap);
 
+        for (var i = 0; i < field.Count; i++)
+        {
+            if (i > 0)
+                ImGui.SameLine(0f, gap);
+            var piece = field[i];
             ImGui.BeginGroup();
             var pos = ImGui.GetCursorScreenPos();
-            var picked = monsters ? monsterPick == zone && seat == localSeat : spellPick == zone && seat == localSeat;
-            if (ImGui.InvisibleButton((monsters ? "##m" : "##s") + seat + "-" + zone, size) && seat == localSeat)
-            {
-                if (monsters)
-                {
-                    monsterPick = zone;
-                    spellPick = -1;
-                    handPick = -1;
-                }
-                else
-                {
-                    spellPick = zone;
-                    monsterPick = -1;
-                    handPick = -1;
-                }
-            }
-
-            var hovered = ImGui.IsItemHovered();
-            var draw = ImGui.GetWindowDrawList();
-            var piece = zones[zone];
-            if (hovered && piece != null)
+            if (ImGui.InvisibleButton("##field-" + piece.Uid, size))
+                ClickField(game, piece);
+            if (ImGui.IsItemHovered())
             {
                 hoverPiece = piece;
                 hoverCard = piece.Card;
-                hoverBack = !piece.FaceUp && seat != localSeat;
-            }
-            if (piece == null)
-            {
-                draw.AddRect(pos, pos + size, ImGui.ColorConvertFloat4ToU32(Border), 4f);
-            }
-            else if (!piece.FaceUp && (hidden || seat != localSeat))
-            {
-                DeckCard.DrawBack(draw, pos, scale, seal, fonts);
-            }
-            else
-            {
-                DrawPiece(draw, pos, scale, piece, game, fonts);
+                hoverBack = false;
             }
 
-            if (picked)
+            var draw = ImGui.GetWindowDrawList();
+            DrawPiece(draw, pos, scale, piece, game, fonts);
+            if (FieldPlayable(game, piece))
+                DrawLitBorder(draw, pos, size);
+            if (fieldPick == piece.Uid || blockPick == piece.Uid)
                 draw.AddRect(pos - new Vector2(2f, 2f), pos + size + new Vector2(2f, 2f), ImGui.ColorConvertFloat4ToU32(Gold), 4f, ImDrawFlags.None, 2f);
+            if (piece.Tapped)
+            {
+                draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.38f)), 4f);
+                DrawTapMark(draw, pos, size);
+            }
 
-            if (piece != null && piece.FaceUp && piece.Card.Kind == DuelKind.Monster)
-                ImGui.TextColored(Mute, (piece.Defense ? "DEF " : "ATK ") + (piece.Defense ? game.DefenseOf(piece) : game.AttackOf(piece)));
-            else
-                ImGui.Dummy(new Vector2(size.X, 14f * uiScale));
+            if (piece.Card.Kind == DuelKind.Creature)
+                DrawStatBadge(draw, pos, size, game.PowerOf(piece), game.ToughnessOf(piece), piece.Attacking, piece.Blocking >= 0, piece.Sick);
             ImGui.EndGroup();
         }
+
+        var used = ImGui.GetCursorPosY() - rowTop;
+        if (used < fieldRow)
+            ImGui.Dummy(new Vector2(1f, fieldRow - used));
+    }
+
+    private bool FieldPlayable(DuelMatch game, DuelPiece piece)
+    {
+        if (game.Winner != null || game.DrawGame || game.Prompt != null || piece.Controller != localSeat)
+            return false;
+        if (game.Declaring && game.Phase == DuelPhase.Attackers && game.Turn == localSeat)
+            return piece.Card.Kind == DuelKind.Creature && !piece.Tapped && !piece.Sick && !game.Sides[1 - localSeat].Field.Any(item => item.Card.Key == "mistress-time");
+        if (game.Declaring && game.Phase == DuelPhase.Blockers && game.Turn != localSeat)
+            return piece.Card.Kind == DuelKind.Creature && !piece.Tapped;
+        if (game.Priority != localSeat)
+            return false;
+        if (piece.Card.Kind == DuelKind.Land && !piece.Tapped)
+            return true;
+        return piece.Card.Key == "the-heart" && !piece.HeartUsed && game.CanAct(localSeat) && game.Turn == localSeat && game.Phase == DuelPhase.Main && game.Stack.Count == 0;
+    }
+
+    private static void DrawLitBorder(ImDrawListPtr draw, Vector2 pos, Vector2 size)
+    {
+        var pulse = 0.55f + 0.45f * MathF.Sin((float)ImGui.GetTime() * 4.2f);
+        var glow = new Vector4(Gold.X, Gold.Y, Gold.Z, 0.25f + 0.35f * pulse);
+        var edge = new Vector4(Cream.X, Cream.Y, Cream.Z, 0.65f + 0.35f * pulse);
+        draw.AddRect(pos - new Vector2(4f, 4f), pos + size + new Vector2(4f, 4f), ImGui.ColorConvertFloat4ToU32(glow), 5f, ImDrawFlags.None, 4f);
+        draw.AddRect(pos - new Vector2(1.5f, 1.5f), pos + size + new Vector2(1.5f, 1.5f), ImGui.ColorConvertFloat4ToU32(edge), 4f, ImDrawFlags.None, 2f);
+    }
+
+    private void ClickField(DuelMatch game, DuelPiece piece)
+    {
+        handPick = -1;
+        if (game.Declaring && game.Phase == DuelPhase.Attackers && game.Turn == localSeat && piece.Controller == localSeat)
+        {
+            Play(game, "attack", zone: piece.Uid, apply: () => game.DeclareAttack(localSeat, piece.Uid));
+            return;
+        }
+
+        if (game.Declaring && game.Phase == DuelPhase.Blockers && game.Turn != localSeat)
+        {
+            if (piece.Controller == localSeat)
+            {
+                blockPick = piece.Uid;
+                fieldPick = piece.Uid;
+                return;
+            }
+
+            if (blockPick >= 0 && piece.Attacking)
+            {
+                var blocker = blockPick;
+                Play(game, "block", hand: piece.Uid, zone: blocker, apply: () => game.DeclareBlock(localSeat, blocker, piece.Uid));
+                blockPick = -1;
+                return;
+            }
+        }
+
+        fieldPick = piece.Uid;
     }
 
     private void DrawHand(DuelMatch game, CardFonts fonts, IDalamudTextureWrap? seal)
@@ -388,7 +569,7 @@ internal sealed class DuelUi
         if (hand.Count > 0)
         {
             var fit = (ImGui.GetContentRegionAvail().X - gap * Math.Max(0, hand.Count - 1)) / (hand.Count * DeckCard.Width);
-            scale = Math.Clamp(MathF.Min(handScale, fit), 0.12f, 1.8f * uiScale);
+            scale = Math.Clamp(MathF.Min(handScale, fit), 0.12f, 2.4f * uiScale);
         }
 
         var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
@@ -405,8 +586,8 @@ internal sealed class DuelUi
             if (ImGui.InvisibleButton("##hand-" + i, size))
             {
                 handPick = i;
-                monsterPick = -1;
-                spellPick = -1;
+                fieldPick = -1;
+                blockPick = -1;
             }
 
             if (ImGui.IsItemHovered())
@@ -417,9 +598,12 @@ internal sealed class DuelUi
             }
 
             var art = Art(hand[i]);
-            DeckCard.DrawFront(ImGui.GetWindowDrawList(), pos, scale, hand[i].Face(), art.Texture, art.Width, art.Height, fonts);
+            var draw = ImGui.GetWindowDrawList();
+            DeckCard.DrawFront(draw, pos, scale, hand[i].Face(), art.Texture, art.Width, art.Height, fonts);
+            if (game.CanPlayLand(localSeat, i) || game.CanCastNow(localSeat, i))
+                DrawLitBorder(draw, pos, size);
             if (handPick == i)
-                ImGui.GetWindowDrawList().AddRect(pos - new Vector2(2f, 2f), pos + size + new Vector2(2f, 2f), ImGui.ColorConvertFloat4ToU32(Gold), 4f, ImDrawFlags.None, 2f);
+                draw.AddRect(pos - new Vector2(2f, 2f), pos + size + new Vector2(2f, 2f), ImGui.ColorConvertFloat4ToU32(Gold), 4f, ImDrawFlags.None, 2f);
             ImGui.EndGroup();
         }
     }
@@ -439,57 +623,46 @@ internal sealed class DuelUi
             {
                 var id = choice.Id;
                 if (ThemedButton(choice.Label + "##" + id, button, primary: false))
-                    Play(game, "choose", choice: id, apply: () => game.Choose(id));
+                    Play(game, "choose", choice: id, apply: () => game.Choose(localSeat, id));
             }
 
             ImGui.Dummy(new Vector2(0f, 8f * uiScale));
         }
-        else if (game.Winner == null && (game.Turn == localSeat || game.Prompt?.Seat == localSeat))
+        else if (game.Prompt == null && game.Winner == null && (game.CanAct(localSeat) || game.Declaring && ((game.Phase == DuelPhase.Attackers && game.Turn == localSeat) || (game.Phase == DuelPhase.Blockers && game.Turn != localSeat))))
         {
             if (handPick >= 0 && handPick < game.Sides[localSeat].Hand.Count)
             {
                 var card = game.Sides[localSeat].Hand[handPick];
                 var hand = handPick;
-                ImGui.TextColored(Ink, card.Title);
-                if (card.Kind == DuelKind.Monster && ThemedButton("Summon ATK", button, primary: true))
-                    Play(game, "summon", hand, apply: () => game.NormalSummon(hand, false));
-                if (card.Kind == DuelKind.Monster && ThemedButton("Summon DEF", button, primary: false))
-                    Play(game, "summon", hand, defense: true, apply: () => game.NormalSummon(hand, true));
-                if (ThemedButton("Set", button, primary: false))
-                    Play(game, "set", hand, apply: () => game.SetFromHand(hand));
-                if (card.Kind == DuelKind.Spell && ThemedButton("Activate", button, primary: true))
-                    Play(game, "activateHand", hand, apply: () => game.ActivateHand(hand));
+                if (card.Kind == DuelKind.Land && ThemedButton("Play land", button, primary: true))
+                    Play(game, "land", hand, apply: () => game.PlayLand(localSeat, hand));
+                if (card.Kind != DuelKind.Land && ThemedButton("Cast", button, primary: true))
+                    Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand));
+                if (card.Key == "shia-unleashed" && ThemedButton("Sacrifice Blonde and Trashy Pet", button, primary: false))
+                    Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true));
+                if (card.Key == "kiku-ascendant" && ThemedButton("Sacrifice Kiku", button, primary: false))
+                    Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true));
                 ImGui.Dummy(new Vector2(0f, 8f * uiScale));
             }
 
-            if (monsterPick >= 0 && game.Sides[localSeat].Monsters[monsterPick] != null)
+            var selected = game.Sides[localSeat].Field.FirstOrDefault(piece => piece.Uid == fieldPick);
+            if (selected != null)
             {
-                var zone = monsterPick;
-                if (game.Phase == DuelPhase.Battle && ThemedButton("Attack", button, primary: true))
-                    Play(game, "attack", zone: zone, apply: () => game.Attack(zone));
-                if (ThemedButton("Change position", button, primary: false))
-                    Play(game, "position", zone: zone, apply: () => game.ChangePosition(zone));
-                if (ThemedButton("Monster effect", button, primary: false))
-                    Play(game, "activateField", zone: zone, monster: true, apply: () => game.ActivateField(true, zone));
+                if (selected.Card.Kind == DuelKind.Land && ThemedButton("Tap for essence", button, primary: true))
+                    Play(game, "tap", zone: selected.Uid, apply: () => game.TapLand(localSeat, selected.Uid));
+                if (selected.Card.Key == "the-heart" && ThemedButton("Return Pets", button, primary: false))
+                    Play(game, "heart", zone: selected.Uid, apply: () => game.ActivateHeart(localSeat, selected.Uid));
                 ImGui.Dummy(new Vector2(0f, 8f * uiScale));
             }
 
-            if (spellPick >= 0 && game.Sides[localSeat].Spells[spellPick] != null && ThemedButton("Activate set card", button, primary: true))
-            {
-                var zone = spellPick;
-                Play(game, "activateField", zone: zone, apply: () => game.ActivateField(false, zone));
-            }
-
-            if (game.Turn == localSeat && game.Phase == DuelPhase.Main && ThemedButton("Battle Phase", button, primary: false))
-                Play(game, "battle", apply: () => game.EnterBattle());
-            if (game.Turn == localSeat && ThemedButton("Fusion Summon", button, primary: false))
-                Play(game, "fusion", apply: () => game.FusionSummon());
-            if (game.Turn == localSeat && ThemedButton("End turn", button, primary: true))
-                Play(game, "end", apply: () => game.EndTurn());
+            if (game.Phase == DuelPhase.Main && game.Turn == localSeat && !game.Sides[localSeat].Attacked && ThemedButton("Attack", button, primary: false))
+                Play(game, "beginAttack", apply: () => game.BeginAttack(localSeat));
+            if (ThemedButton(game.Declaring ? "Confirm" : "Pass", button, primary: true))
+                Play(game, "pass", apply: () => game.Pass(localSeat));
         }
-        else if (networked && game.Winner == null)
+        else if (game.Winner == null)
         {
-            ImGui.TextColored(Mute, "Waiting for the other player.");
+            ImGui.TextColored(Mute, game.Prompt != null ? "Waiting for the other player to respond." : "Waiting for the other player.");
         }
 
         ImGui.Dummy(new Vector2(0f, 8f * uiScale));
@@ -506,26 +679,23 @@ internal sealed class DuelUi
 
         if (card == null && handPick >= 0 && handPick < game.Sides[localSeat].Hand.Count)
             card = game.Sides[localSeat].Hand[handPick];
-        else if (card == null && monsterPick >= 0)
-            piece = game.Sides[localSeat].Monsters[monsterPick];
-        else if (card == null && spellPick >= 0)
-            piece = game.Sides[localSeat].Spells[spellPick];
+        else if (card == null && fieldPick >= 0)
+            piece = game.Sides.SelectMany(side => side.Field).FirstOrDefault(item => item.Uid == fieldPick);
 
         if (piece != null)
         {
             card = piece.Card;
-            back = !piece.FaceUp && piece.Owner != localSeat;
+            back = false;
         }
 
         if (card == null)
         {
-            ImGui.TextColored(Mute, "Hover a card.");
             return;
         }
 
         var avail = ImGui.GetContentRegionAvail();
-        var textReserve = Math.Clamp(avail.Y * 0.42f, 140f * uiScale, avail.Y * 0.55f);
-        var scale = Math.Clamp(MathF.Min((avail.X - 8f) / DeckCard.Width, (avail.Y - textReserve) / DeckCard.Height), 0.16f, 1.8f * uiScale);
+        var textReserve = Math.Clamp(avail.Y * 0.32f, 110f * uiScale, avail.Y * 0.42f);
+        var scale = Math.Clamp(MathF.Min((avail.X - 8f) / DeckCard.Width, (avail.Y - textReserve) / DeckCard.Height), 0.16f, 2.4f * uiScale);
         var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
         var pad = Math.Max(0f, (avail.X - size.X) * 0.5f);
         if (pad > 0f)
@@ -543,12 +713,12 @@ internal sealed class DuelUi
         }
 
         var face = card.Face();
-        if (piece != null && card.Kind == DuelKind.Monster)
+        if (piece != null && card.Kind == DuelKind.Creature)
         {
             face = face with
             {
-                Attack = game.AttackOf(piece),
-                Defense = game.DefenseOf(piece),
+                Attack = game.PowerOf(piece),
+                Defense = game.ToughnessOf(piece),
             };
         }
 
@@ -557,39 +727,59 @@ internal sealed class DuelUi
 
         ImGui.Dummy(new Vector2(0f, 8f * uiScale));
         ImGui.TextColored(Gold, card.Title);
-        var stats = card.Kind == DuelKind.Monster
-            ? card.TypeLine + "   ATK " + face.Attack + "   DEF " + face.Defense
+        var stats = card.Kind == DuelKind.Creature
+            ? card.TypeLine + "   " + face.Attack + "/" + face.Defense
             : card.TypeLine;
+        if (card.Kind != DuelKind.Land)
+            stats += "   " + ColorLine(card.Cost);
         ImGui.TextColored(Mute, stats);
         ImGui.Dummy(new Vector2(0f, 4f * uiScale));
         ImGui.BeginChild("##duel-preview-text", new Vector2(0f, 0f), false, ImGuiWindowFlags.NoBackground);
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X);
-        ImGui.TextColored(Ink, string.IsNullOrWhiteSpace(card.Text) ? "No effect text." : card.Text);
-        ImGui.PopTextWrapPos();
-        ImGui.EndChild();
+        try
+        {
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X);
+            ImGui.TextColored(Ink, string.IsNullOrWhiteSpace(card.Text) ? "No effect text." : card.Text);
+            ImGui.PopTextWrapPos();
+        }
+        finally
+        {
+            ImGui.EndChild();
+        }
     }
 
     private void DrawLog(DuelMatch game)
     {
         ImGui.PushStyleColor(ImGuiCol.ChildBg, Screen);
         ImGui.PushStyleColor(ImGuiCol.Border, Border);
-        ImGui.BeginChild("##duel-log", new Vector2(0f, 64f * uiScale), true);
-        var start = Math.Max(0, game.Log.Count - 8);
-        for (var i = start; i < game.Log.Count; i++)
-            ImGui.TextColored(Mute, game.Log[i]);
-        ImGui.EndChild();
-        ImGui.PopStyleColor(2);
+        try
+        {
+            ImGui.BeginChild("##duel-log", new Vector2(0f, 52f * uiScale), true);
+            try
+            {
+                var start = Math.Max(0, game.Log.Count - 8);
+                for (var i = start; i < game.Log.Count; i++)
+                    ImGui.TextColored(Mute, game.Log[i]);
+            }
+            finally
+            {
+                ImGui.EndChild();
+            }
+        }
+        finally
+        {
+            ImGui.PopStyleColor(2);
+        }
     }
 
     private void DrawPiece(ImDrawListPtr draw, Vector2 pos, float scale, DuelPiece piece, DuelMatch game, CardFonts fonts)
     {
         var face = piece.Card.Face();
-        if (piece.Card.Kind == DuelKind.Monster)
+        if (piece.Card.Kind == DuelKind.Creature)
         {
             face = face with
             {
-                Attack = game.AttackOf(piece),
-                Defense = game.DefenseOf(piece),
+                Attack = game.PowerOf(piece),
+                Defense = game.ToughnessOf(piece),
             };
         }
 
@@ -626,6 +816,289 @@ internal sealed class DuelUi
             ? (texture, width, height)
             : (null, 0, 0);
     }
+
+    private void DrawTable(IDalamudTextureWrap? seal)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var min = ImGui.GetWindowPos();
+        var max = min + ImGui.GetWindowSize();
+        var rail = 16f * uiScale;
+        draw.AddRectFilled(min, max, Color(WoodDeep), 10f);
+        draw.PushClipRect(min, max, true);
+        for (var y = min.Y + 3f; y < max.Y; y += 5f)
+        {
+            var shade = ((int)(y - min.Y) / 5) % 2 == 0 ? Rgb(0x5A, 0x3A, 0x24, 0x55) : Rgb(0x2A, 0x18, 0x10, 0x40);
+            draw.AddLine(new Vector2(min.X, y), new Vector2(max.X, y), Color(shade), 1.4f);
+        }
+        draw.PopClipRect();
+
+        var matMin = min + new Vector2(rail, rail);
+        var matMax = max - new Vector2(rail, rail);
+        draw.AddRectFilled(matMin, matMax, Color(Rgb(0x2A, 0x18, 0x30)), 8f);
+        draw.AddRectFilledMultiColor(
+            matMin + new Vector2(3f, 3f),
+            matMax - new Vector2(3f, 3f),
+            Color(Rgb(0x3A, 0x24, 0x42)),
+            Color(Rgb(0x32, 0x1E, 0x3A)),
+            Color(Rgb(0x1C, 0x12, 0x24)),
+            Color(Rgb(0x24, 0x16, 0x2C)));
+
+        var midY = (matMin.Y + matMax.Y) * 0.5f;
+        draw.AddRectFilled(new Vector2(matMin.X, midY - 18f * uiScale), new Vector2(matMax.X, midY + 18f * uiScale), Color(Rgb(0x12, 0x0C, 0x16, 0x66)));
+        draw.AddLine(new Vector2(matMin.X + 10f, midY), new Vector2(matMax.X - 10f, midY), Color(Rgb(0xC9, 0xA1, 0x5A, 0x88)), 1.3f);
+
+        draw.AddRect(matMin, matMax, Color(GoldDeep), 8f, ImDrawFlags.None, 1.6f);
+        draw.AddRect(matMin + new Vector2(5f, 5f), matMax - new Vector2(5f, 5f), Color(Rgb(0xC9, 0xA1, 0x5A, 0x55)), 6f, ImDrawFlags.None, 1f);
+        DrawCorner(draw, matMin + new Vector2(8f, 8f), 1f, 1f);
+        DrawCorner(draw, new Vector2(matMax.X - 8f, matMin.Y + 8f), -1f, 1f);
+        DrawCorner(draw, new Vector2(matMin.X + 8f, matMax.Y - 8f), 1f, -1f);
+        DrawCorner(draw, matMax - new Vector2(8f, 8f), -1f, -1f);
+
+        var jewel = new Vector2((matMin.X + matMax.X) * 0.5f, midY);
+        draw.AddCircleFilled(jewel, 16f * uiScale, Color(Rgb(0x1A, 0x10, 0x20)), 28);
+        draw.AddCircle(jewel, 16f * uiScale, Color(Gold), 28, 1.4f);
+        draw.AddCircle(jewel, 11f * uiScale, Color(GoldDeep), 28, 1f);
+        if (seal != null)
+            draw.AddImage(seal.Handle, jewel - new Vector2(9f, 9f) * uiScale, jewel + new Vector2(9f, 9f) * uiScale);
+
+        DrawBrass(draw, min + new Vector2(8f, 8f));
+        DrawBrass(draw, new Vector2(max.X - 8f, min.Y + 8f));
+        DrawBrass(draw, new Vector2(min.X + 8f, max.Y - 8f));
+        DrawBrass(draw, max - new Vector2(8f, 8f));
+    }
+
+    private static void DrawCorner(ImDrawListPtr draw, Vector2 at, float sx, float sy)
+    {
+        var arm = 22f;
+        draw.AddLine(at, at + new Vector2(arm * sx, 0f), Color(Gold), 1.4f);
+        draw.AddLine(at, at + new Vector2(0f, arm * sy), Color(Gold), 1.4f);
+        draw.AddCircleFilled(at + new Vector2(8f * sx, 8f * sy), 2.2f, Color(Gold), 10);
+    }
+
+    private static void DrawBrass(ImDrawListPtr draw, Vector2 at)
+    {
+        draw.AddCircleFilled(at, 5.5f, Color(GoldDeep), 16);
+        draw.AddCircle(at, 5.5f, Color(Gold), 16, 1.2f);
+        draw.AddCircleFilled(at, 2f, Color(Rgb(0xF6, 0xE2, 0xB0)), 10);
+    }
+
+    private void DrawZonePlate(bool lit = false)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        var max = min + new Vector2(ImGui.GetContentRegionAvail().X, fieldRow);
+        draw.AddRectFilled(min, max, Color(Rgb(0x10, 0x0C, 0x14, 0x55)), 7f);
+        draw.AddRect(min, max, Color(lit ? Gold : Rgb(0xC9, 0xA1, 0x5A, 0x40)), 7f, ImDrawFlags.None, lit ? 2f : 1f);
+    }
+
+    private void DrawPile(ImDrawListPtr draw, Vector2 origin, int count, IDalamudTextureWrap? seal, CardFonts fonts, bool faceDown)
+    {
+        var scale = 28f * uiScale / DeckCard.Height;
+        var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
+        draw.AddRect(origin, origin + size, Color(Rgb(0xC9, 0xA1, 0x5A, 0x66)), 2f, ImDrawFlags.None, 1f);
+        if (count <= 0)
+            return;
+
+        var layers = Math.Min(3, count);
+        for (var i = 0; i < layers; i++)
+        {
+            var at = origin + new Vector2(i * 1.2f, -i * 1.2f);
+            if (faceDown)
+                DeckCard.DrawBack(draw, at, scale, seal, fonts);
+            else
+            {
+                draw.AddRectFilled(at, at + size, Color(Rgb(0x2A, 0x20, 0x30)), 2f);
+                draw.AddRect(at, at + size, Color(Border), 2f, ImDrawFlags.None, 1f);
+            }
+        }
+    }
+
+    private void DrawSeatBar(DuelMatch game, int seat, CardFonts fonts, IDalamudTextureWrap? seal)
+    {
+        var side = game.Sides[seat];
+        var height = 36f * uiScale;
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        ImGui.Dummy(new Vector2(width, height));
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(pos, pos + new Vector2(width, height), Color(Rgb(0x14, 0x0E, 0x18, 0xD0)), 8f);
+        draw.AddRect(pos, pos + new Vector2(width, height), Color(Rgb(0xC9, 0xA1, 0x5A, 0x44)), 8f, ImDrawFlags.None, 1f);
+        DrawPile(draw, pos + new Vector2(width - 54f * uiScale, 4f * uiScale), side.Deck.Count, seal, fonts, faceDown: true);
+        DrawPile(draw, pos + new Vector2(width - 26f * uiScale, 4f * uiScale), side.Grave.Count, seal, fonts, faceDown: false);
+
+        var x = pos.X + 10f * uiScale;
+        var mid = pos.Y + height * 0.5f;
+        draw.AddText(new Vector2(x, pos.Y + 9f * uiScale), Color(Gold), side.Name);
+        x += ImGui.CalcTextSize(side.Name).X + 14f * uiScale;
+
+        DrawHeartIcon(draw, new Vector2(x + 7f * uiScale, mid), 7f * uiScale, LifeRed);
+        x += 18f * uiScale;
+        draw.AddText(new Vector2(x, pos.Y + 9f * uiScale), Color(Ink), side.Life.ToString());
+        x += ImGui.CalcTextSize(side.Life.ToString()).X + 14f * uiScale;
+
+        DrawCardIcon(draw, new Vector2(x, mid), 7f * uiScale, Cream);
+        x += 16f * uiScale;
+        draw.AddText(new Vector2(x, pos.Y + 9f * uiScale), Color(InkSoft), side.Hand.Count.ToString());
+        x += ImGui.CalcTextSize(side.Hand.Count.ToString()).X + 14f * uiScale;
+
+        DrawDeckIcon(draw, new Vector2(x, mid), 7f * uiScale, GoldDeep);
+        x += 18f * uiScale;
+        draw.AddText(new Vector2(x, pos.Y + 9f * uiScale), Color(InkSoft), side.Deck.Count.ToString());
+        x += ImGui.CalcTextSize(side.Deck.Count.ToString()).X + 14f * uiScale;
+
+        DrawGraveIcon(draw, new Vector2(x, mid), 7f * uiScale, Mute);
+        x += 16f * uiScale;
+        draw.AddText(new Vector2(x, pos.Y + 9f * uiScale), Color(InkSoft), side.Grave.Count.ToString());
+    }
+
+    private void DrawEssenceBar(DuelMatch game, int seat)
+    {
+        var side = game.Sides[seat];
+        var height = 20f * uiScale;
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        ImGui.Dummy(new Vector2(width, height));
+        var draw = ImGui.GetWindowDrawList();
+        var mid = pos.Y + height * 0.5f;
+        var x = pos.X + 8f * uiScale;
+        draw.AddText(new Vector2(x, pos.Y + 2f * uiScale), Color(GoldDeep), "Essence");
+        x += ImGui.CalcTextSize("Essence").X + 10f * uiScale;
+        for (var color = 0; color < side.Mana.Length; color++)
+        {
+            draw.AddCircleFilled(new Vector2(x, mid), 5.5f * uiScale, Color(ManaTint(color)), 16);
+            draw.AddCircle(new Vector2(x, mid), 5.5f * uiScale, Color(GoldDeep), 16, 1f);
+            x += 10f * uiScale;
+            var count = side.Mana[color].ToString();
+            draw.AddText(new Vector2(x, pos.Y + 2f * uiScale), Color(side.Mana[color] > 0 ? Ink : Mute), count);
+            x += ImGui.CalcTextSize(count).X + 12f * uiScale;
+        }
+    }
+
+    private void DrawPhaseStrip(DuelMatch game)
+    {
+        var height = 28f * uiScale;
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        ImGui.Dummy(new Vector2(width, height));
+        var draw = ImGui.GetWindowDrawList();
+        var mid = pos.Y + height * 0.5f;
+        draw.AddCircleFilled(new Vector2(pos.X + 16f * uiScale, mid), 11f * uiScale, Color(Rgb(0x3A, 0x28, 0x1C)), 20);
+        draw.AddCircle(new Vector2(pos.X + 16f * uiScale, mid), 11f * uiScale, Color(GoldDeep), 20, 1.2f);
+        var turn = game.TurnNumber.ToString();
+        var turnSize = ImGui.CalcTextSize(turn);
+        draw.AddText(new Vector2(pos.X + 16f * uiScale - turnSize.X * 0.5f, mid - turnSize.Y * 0.5f), Color(Gold), turn);
+        draw.AddText(new Vector2(pos.X + 34f * uiScale, pos.Y + 5f * uiScale), Color(Gold), game.Sides[game.Turn].Name);
+        var phase = game.PhaseName;
+        var phaseSize = ImGui.CalcTextSize(phase);
+        draw.AddText(new Vector2(pos.X + width - phaseSize.X - 8f * uiScale, pos.Y + 5f * uiScale), Color(Cream), phase);
+        draw.AddLine(new Vector2(pos.X + 8f, pos.Y + height - 1f), new Vector2(pos.X + width - 8f, pos.Y + height - 1f), Color(Rgb(0xC9, 0xA1, 0x5A, 0x55)), 1f);
+    }
+
+    private void DrawCasting(DuelMatch game, CardFonts fonts)
+    {
+        var waiting = game.Waiting;
+        if (waiting == null)
+            return;
+
+        var height = Math.Max(54f, fieldRow * 0.42f);
+        var scale = height / DeckCard.Height;
+        var size = new Vector2(DeckCard.Width * scale, height);
+        var pad = Math.Max(0f, (ImGui.GetContentRegionAvail().X - size.X) * 0.5f);
+        if (pad > 0f)
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + pad);
+
+        var pos = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(size);
+        if (ImGui.IsItemHovered())
+        {
+            hoverCard = waiting.Card;
+            hoverPiece = null;
+            hoverBack = false;
+        }
+
+        var draw = ImGui.GetWindowDrawList();
+        var art = Art(waiting.Card);
+        DeckCard.DrawFront(draw, pos, scale, waiting.Card.Face(), art.Texture, art.Width, art.Height, fonts);
+        draw.AddRect(pos - new Vector2(3f, 3f), pos + size + new Vector2(3f, 3f), Color(Gold), 5f, ImDrawFlags.None, 1.6f);
+    }
+
+    private void DrawRowMark(bool lands)
+    {
+        var height = 16f * uiScale;
+        var pos = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(ImGui.GetContentRegionAvail().X, height));
+        var draw = ImGui.GetWindowDrawList();
+        var at = pos + new Vector2(12f * uiScale, height * 0.5f);
+        if (lands)
+            DrawDeckIcon(draw, at, 6f * uiScale, GoldDeep);
+        else
+            DrawCreatureIcon(draw, at, 6f * uiScale, Cream);
+    }
+
+    private static void DrawTapMark(ImDrawListPtr draw, Vector2 pos, Vector2 size)
+    {
+        var at = pos + new Vector2(size.X - 12f, 12f);
+        draw.AddCircle(at, 7f, Color(Gold), 16, 1.4f);
+        draw.AddLine(at + new Vector2(-3f, 2f), at + new Vector2(3f, -2f), Color(Gold), 1.4f);
+    }
+
+    private static void DrawStatBadge(ImDrawListPtr draw, Vector2 pos, Vector2 size, int power, int toughness, bool attacking, bool blocking, bool sick)
+    {
+        var text = power + "/" + toughness;
+        var textSize = ImGui.CalcTextSize(text);
+        var badge = new Vector2(textSize.X + 10f, textSize.Y + 4f);
+        var at = pos + new Vector2(size.X - badge.X - 4f, size.Y - badge.Y - 4f);
+        draw.AddRectFilled(at, at + badge, Color(Rgb(0x12, 0x0E, 0x17, 0xDD)), 4f);
+        draw.AddRect(at, at + badge, Color(attacking ? Gold : Border), 4f, ImDrawFlags.None, 1.1f);
+        draw.AddText(at + new Vector2(5f, 2f), Color(Ink), text);
+        if (blocking)
+            draw.AddCircleFilled(pos + new Vector2(10f, 10f), 4f, Color(Rgb(0x7E, 0xB0, 0xD4)), 12);
+        if (sick)
+            draw.AddCircle(pos + new Vector2(size.X - 10f, 10f), 4f, Color(Mute), 12, 1.2f);
+    }
+
+    private static void DrawHeartIcon(ImDrawListPtr draw, Vector2 at, float r, Vector4 color)
+    {
+        var ink = Color(color);
+        draw.AddCircleFilled(at + new Vector2(-r * 0.35f, -r * 0.15f), r * 0.42f, ink, 12);
+        draw.AddCircleFilled(at + new Vector2(r * 0.35f, -r * 0.15f), r * 0.42f, ink, 12);
+        draw.AddTriangleFilled(at + new Vector2(-r * 0.72f, 0f), at + new Vector2(r * 0.72f, 0f), at + new Vector2(0f, r * 0.85f), ink);
+    }
+
+    private static void DrawCardIcon(ImDrawListPtr draw, Vector2 at, float r, Vector4 color)
+    {
+        draw.AddRect(at - new Vector2(r * 0.55f, r * 0.8f), at + new Vector2(r * 0.55f, r * 0.8f), Color(color), 1.5f, ImDrawFlags.None, 1.3f);
+    }
+
+    private static void DrawDeckIcon(ImDrawListPtr draw, Vector2 at, float r, Vector4 color)
+    {
+        var ink = Color(color);
+        draw.AddRect(at - new Vector2(r * 0.7f, r * 0.55f), at + new Vector2(r * 0.35f, r * 0.75f), ink, 1f, ImDrawFlags.None, 1.2f);
+        draw.AddRect(at - new Vector2(r * 0.35f, r * 0.75f), at + new Vector2(r * 0.7f, r * 0.55f), ink, 1f, ImDrawFlags.None, 1.2f);
+    }
+
+    private static void DrawGraveIcon(ImDrawListPtr draw, Vector2 at, float r, Vector4 color)
+    {
+        var ink = Color(color);
+        draw.AddRectFilled(at + new Vector2(-r * 0.55f, -r * 0.15f), at + new Vector2(r * 0.55f, r * 0.8f), ink, 1.5f);
+        draw.AddCircleFilled(at + new Vector2(0f, -r * 0.15f), r * 0.55f, ink, 12);
+    }
+
+    private static void DrawCreatureIcon(ImDrawListPtr draw, Vector2 at, float r, Vector4 color)
+    {
+        var ink = Color(color);
+        draw.AddCircleFilled(at + new Vector2(0f, -r * 0.25f), r * 0.38f, ink, 12);
+        draw.AddTriangleFilled(at + new Vector2(-r * 0.7f, r * 0.75f), at + new Vector2(r * 0.7f, r * 0.75f), at + new Vector2(0f, -r * 0.05f), ink);
+    }
+
+    private static Vector4 ManaTint(int color) => color switch
+    {
+        0 => Rgb(0xF2, 0xE6, 0xC4),
+        1 => Rgb(0x6A, 0xA4, 0xD8),
+        2 => Rgb(0x6A, 0x5A, 0x72),
+        3 => Rgb(0xD4, 0x6A, 0x4A),
+        _ => Rgb(0x6A, 0xA8, 0x62),
+    };
 
     private static void DrawChassis(Vector2 origin, Vector2 size, CardFonts fonts, IDalamudTextureWrap? seal)
     {
@@ -721,6 +1194,17 @@ internal sealed class DuelUi
         ImGui.PushStyleColor(ImGuiCol.Text, GoldDeep);
         ImGui.TextUnformatted(text);
         ImGui.PopStyleColor();
+    }
+
+    private static string ColorLine(ManaCost cost)
+    {
+        var parts = new List<string>();
+        if (cost.White > 0) parts.Add(ManaNames.Of(ManaColor.White));
+        if (cost.Blue > 0) parts.Add(ManaNames.Of(ManaColor.Blue));
+        if (cost.Red > 0) parts.Add(ManaNames.Of(ManaColor.Red));
+        if (cost.Green > 0) parts.Add(ManaNames.Of(ManaColor.Green));
+        if (cost.Black > 0) parts.Add(ManaNames.Of(ManaColor.Black));
+        return parts.Count == 0 ? "" : string.Join(", ", parts);
     }
 
     private static Vector4 Rgb(byte r, byte g, byte b, byte a = 255)

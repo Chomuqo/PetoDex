@@ -425,6 +425,8 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
+        try
+        {
         ImGui.SetWindowFontScale(CardFace.FontBoost);
         if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
             CardFace.ApplyWheelZoom();
@@ -435,7 +437,6 @@ public sealed class Plugin : IDalamudPlugin
             cardOpen = false;
             connectionsOpen = false;
             altsOpen = false;
-            ImGui.End();
             return;
         }
 
@@ -447,7 +448,6 @@ public sealed class Plugin : IDalamudPlugin
         {
             ImGui.SetCursorPos(new Vector2(16, 16));
             ImGui.TextUnformatted(cacheVerified ? "Loading…" : "Checking PetoDex…");
-            ImGui.End();
             return;
         }
 
@@ -550,8 +550,11 @@ public sealed class Plugin : IDalamudPlugin
                 }
             }
         }
-
-        ImGui.End();
+        }
+        finally
+        {
+            ImGui.End();
+        }
     }
 
     private void UpdateTilt(float delta, float width, Vector2 visual, bool flippingNow)
@@ -629,7 +632,7 @@ public sealed class Plugin : IDalamudPlugin
         lock (gate)
             card = openCard;
 
-        if (!cacheVerified || card == null)
+        if (card == null || (!cacheVerified && openCardId != DeckBook.GeneralId))
             return;
 
         openTime += ImGui.GetIO().DeltaTime;
@@ -1234,7 +1237,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private async Task RefreshCachedCardAsync(string id)
     {
-        if (token == null || Waiting())
+        if (id == DeckBook.GeneralId || token == null || Waiting())
             return;
 
         lock (gate)
@@ -1638,6 +1641,9 @@ public sealed class Plugin : IDalamudPlugin
         LoadDeckArt("cecilia-behave", "PetoDex.cecilia-behave.jpg");
         LoadDeckArt("cecilia-the-heart", "PetoDex.cecilia-the-heart.jpg");
         LoadDeckArt("cecilia-nuris-furry", "PetoDex.cecilia-nuris-furry.jpg");
+        LoadDeckArt("cecilia-loyal-pet", "PetoDex.cecilia-loyal-pet.jpg");
+        LoadDeckArt("cecilia-spoiled-pet", "PetoDex.cecilia-spoiled-pet.jpg");
+        LoadDeckArt("cecilia-grouchy-pet", "PetoDex.cecilia-grouchy-pet.jpg");
         LoadDeckArt("shia-i-told-you-so", "PetoDex.shia-i-told-you-so.jpg");
         LoadDeckArt("shia-benevolent-micromanagement", "PetoDex.shia-benevolent-micromanagement.jpg");
         LoadDeckArt("shia-contingency-plan", "PetoDex.shia-contingency-plan.jpg");
@@ -1645,6 +1651,18 @@ public sealed class Plugin : IDalamudPlugin
         LoadDeckArt("shia-trashy-pet", "PetoDex.shia-trashy-pet.jpg");
         LoadDeckArt("shia-the-shank", "PetoDex.shia-the-shank.jpg");
         LoadDeckArt("shia-unleashed", "PetoDex.shia-unleashed.jpg");
+        LoadDeckArt("kiku", "PetoDex.kiku.jpg");
+        LoadDeckArt("kiku-apprentice", "PetoDex.kiku-apprentice.jpg");
+        LoadDeckArt("kiku-ascendant", "PetoDex.kiku-ascendant.jpg");
+        LoadDeckArt("kiku-first-step", "PetoDex.kiku-first-step.jpg");
+        LoadDeckArt("kiku-higher-standard", "PetoDex.kiku-higher-standard.jpg");
+        LoadDeckArt("kiku-outgrow", "PetoDex.kiku-outgrow.jpg");
+        LoadDeckArt("kiku-earn-it", "PetoDex.kiku-earn-it.jpg");
+        LoadDeckArt("land-sanctuary", "PetoDex.land-sanctuary.jpg");
+        LoadDeckArt("land-crossroads", "PetoDex.land-crossroads.jpg");
+        LoadDeckArt("land-bonfire", "PetoDex.land-bonfire.jpg");
+        LoadDeckArt("land-homestead", "PetoDex.land-homestead.jpg");
+        LoadDeckArt("land-estate", "PetoDex.land-estate.jpg");
     }
 
     private void LoadDeckArt(string key, string resource)
@@ -1877,6 +1895,22 @@ public sealed class Plugin : IDalamudPlugin
 
     private async Task OpenDeckAsync(string id)
     {
+        if (id == DeckBook.GeneralId)
+        {
+            deckId = id;
+            deckOwner = "General";
+            deckLoading = false;
+            deckCards.Clear();
+            deckCards.AddRange(DeckBook.General());
+            lock (gate)
+            {
+                openCardId = id;
+                openCard = JsonDocument.Parse("{}").RootElement.Clone();
+            }
+
+            return;
+        }
+
         if (token == null)
             return;
 
@@ -1982,7 +2016,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenFacet(string facetId)
     {
-        if (deckId == null || openCard == null)
+        if (deckId == null || (openCard == null && deckId != DeckBook.GeneralId))
             return;
 
         var facet = deckCards.Find(card => card.Id == facetId);
@@ -2007,7 +2041,8 @@ public sealed class Plugin : IDalamudPlugin
         openFrom = view.Pos + view.Size * 0.5f;
         restPos = view.Pos + (view.Size - new Vector2(CardFace.DrawWidth, CardFace.DrawHeight)) * 0.5f;
         CardFace.ResetBack();
-        _ = RefreshCachedCardAsync(deckId);
+        if (deckId != DeckBook.GeneralId)
+            _ = RefreshCachedCardAsync(deckId);
     }
 
     private void DrawFacetCard(JsonElement card)
@@ -2017,7 +2052,6 @@ public sealed class Plugin : IDalamudPlugin
         {
             cardOpen = false;
             openFacetId = null;
-            ImGui.End();
             return;
         }
 
@@ -2093,8 +2127,6 @@ public sealed class Plugin : IDalamudPlugin
             if (ImGui.IsWindowFocused() && ImGui.IsKeyPressed(ImGuiKey.RightArrow))
                 StepFacet(1);
         }
-
-        ImGui.End();
     }
 
     private float FlipPinch()
@@ -2231,45 +2263,74 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.41f, 0.31f, 0.23f, 1f));
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
-        using (fonts.Ui.Push())
+        try
         {
-            ImGui.BeginChild("##card-links", new Vector2(CardFace.DrawWidth - 44f * CardFace.UiScale, CardFace.DrawHeight - 168f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
-            try
+            using (fonts.Ui.Push())
             {
-                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
-                ImGui.TextUnformatted("Connections");
-                ImGui.PopStyleColor();
-                ImGui.Spacing();
-
-                if (rows.Length == 0)
+                ImGui.BeginChild("##card-links", new Vector2(CardFace.DrawWidth - 44f * CardFace.UiScale, CardFace.DrawHeight - 168f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
+                try
                 {
-                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.85f, 0.82f, 0.78f, 1f));
-                    ImGui.TextWrapped("No characters are bound to this card.");
-                    ImGui.PopStyleColor();
-                }
-
-                for (var i = 0; i < rows.Length; i++)
-                {
-                    var entry = rows[i];
-                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.96f, 0.94f, 0.90f, 1f));
-                    ImGui.TextUnformatted(entry.Name);
-                    ImGui.PopStyleColor();
-                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.75f, 0.67f, 0.73f, 1f));
-                    ImGui.TextUnformatted(entry.World);
-                    ImGui.PopStyleColor();
-                    if (ImGui.SmallButton("Remove##card-link-" + i))
-                        Unbind(entry.Name, entry.World);
+                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
+                    try
+                    {
+                        ImGui.TextUnformatted("Connections");
+                    }
+                    finally
+                    {
+                        ImGui.PopStyleColor();
+                    }
                     ImGui.Spacing();
+
+                    if (rows.Length == 0)
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.85f, 0.82f, 0.78f, 1f));
+                        try
+                        {
+                            ImGui.TextWrapped("No characters are bound to this card.");
+                        }
+                        finally
+                        {
+                            ImGui.PopStyleColor();
+                        }
+                    }
+
+                    for (var i = 0; i < rows.Length; i++)
+                    {
+                        var entry = rows[i];
+                        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.96f, 0.94f, 0.90f, 1f));
+                        try
+                        {
+                            ImGui.TextUnformatted(entry.Name);
+                        }
+                        finally
+                        {
+                            ImGui.PopStyleColor();
+                        }
+                        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.75f, 0.67f, 0.73f, 1f));
+                        try
+                        {
+                            ImGui.TextUnformatted(entry.World);
+                        }
+                        finally
+                        {
+                            ImGui.PopStyleColor();
+                        }
+                        if (ImGui.SmallButton("Remove##card-link-" + i))
+                            Unbind(entry.Name, entry.World);
+                        ImGui.Spacing();
+                    }
                 }
-            }
-            finally
-            {
-                ImGui.EndChild();
+                finally
+                {
+                    ImGui.EndChild();
+                }
             }
         }
-
-        ImGui.PopStyleVar();
-        ImGui.PopStyleColor(4);
+        finally
+        {
+            ImGui.PopStyleVar();
+            ImGui.PopStyleColor(4);
+        }
     }
 
     private void DrawCardSteps(Vector2 visual, Vector2 tilt)
@@ -2380,56 +2441,73 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.32f, 0.25f, 0.36f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.41f, 0.31f, 0.23f, 1f));
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
-        using (fonts.Ui.Push())
+        try
         {
-            ImGui.BeginChild("##card-alts", new Vector2(CardFace.DrawWidth - 44f * CardFace.UiScale, CardFace.DrawHeight - 168f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
-            try
+            using (fonts.Ui.Push())
             {
-                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
-                ImGui.TextUnformatted("Alternate characters");
-                ImGui.PopStyleColor();
-                ImGui.Spacing();
-
-                if (ImGui.SmallButton(viewingAlt < 0 ? "Main character" : "Show main character"))
+                ImGui.BeginChild("##card-alts", new Vector2(CardFace.DrawWidth - 44f * CardFace.UiScale, CardFace.DrawHeight - 168f * CardFace.UiScale), false, ImGuiWindowFlags.NoBackground);
+                try
                 {
-                    viewingAlt = -1;
-                    altsOpen = false;
-                    cardBack = false;
-                }
-
-                ImGui.Spacing();
-                for (var i = 0; i < alts.Count; i++)
-                {
-                    var alt = alts[i];
-                    if (alt.Texture != null)
+                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.78f, 0.53f, 1f));
+                    try
                     {
-                        ImGui.Image(alt.Texture.Handle, new Vector2(42f, 42f) * CardFace.UiScale);
-                        ImGui.SameLine();
+                        ImGui.TextUnformatted("Alternate characters");
                     }
-
-                    ImGui.BeginGroup();
-                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.96f, 0.94f, 0.90f, 1f));
-                    ImGui.TextUnformatted(alt.Name);
-                    ImGui.PopStyleColor();
-                    if (ImGui.SmallButton((viewingAlt == i ? "Showing" : "Show") + "##alt-" + i))
+                    finally
                     {
-                        viewingAlt = i;
+                        ImGui.PopStyleColor();
+                    }
+                    ImGui.Spacing();
+
+                    if (ImGui.SmallButton(viewingAlt < 0 ? "Main character" : "Show main character"))
+                    {
+                        viewingAlt = -1;
                         altsOpen = false;
                         cardBack = false;
                     }
 
-                    ImGui.EndGroup();
                     ImGui.Spacing();
+                    for (var i = 0; i < alts.Count; i++)
+                    {
+                        var alt = alts[i];
+                        if (alt.Texture != null)
+                        {
+                            ImGui.Image(alt.Texture.Handle, new Vector2(42f, 42f) * CardFace.UiScale);
+                            ImGui.SameLine();
+                        }
+
+                        ImGui.BeginGroup();
+                        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.96f, 0.94f, 0.90f, 1f));
+                        try
+                        {
+                            ImGui.TextUnformatted(alt.Name);
+                        }
+                        finally
+                        {
+                            ImGui.PopStyleColor();
+                        }
+                        if (ImGui.SmallButton((viewingAlt == i ? "Showing" : "Show") + "##alt-" + i))
+                        {
+                            viewingAlt = i;
+                            altsOpen = false;
+                            cardBack = false;
+                        }
+
+                        ImGui.EndGroup();
+                        ImGui.Spacing();
+                    }
+                }
+                finally
+                {
+                    ImGui.EndChild();
                 }
             }
-            finally
-            {
-                ImGui.EndChild();
-            }
         }
-
-        ImGui.PopStyleVar();
-        ImGui.PopStyleColor(4);
+        finally
+        {
+            ImGui.PopStyleVar();
+            ImGui.PopStyleColor(4);
+        }
     }
 
     private static List<AltFace> ReadAlts(JsonElement card)

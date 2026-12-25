@@ -30,7 +30,11 @@ internal static class DeckCard
         string Code,
         bool Spell = false,
         bool Trap = false,
-        bool Fusion = false);
+        bool Fusion = false,
+        bool Land = false,
+        bool Magic = false,
+        string Cost = "",
+        bool Creature = false);
 
     private static readonly Face[] Mocks =
     [
@@ -57,7 +61,11 @@ internal static class DeckCard
             "PDX-" + card.Id.ToUpperInvariant(),
             card.Spell,
             card.Trap,
-            card.Fusion);
+            card.Fusion,
+            card.Land || card.TypeLine.StartsWith("Land", StringComparison.OrdinalIgnoreCase),
+            card.Magic,
+            card.Cost,
+            card.Creature);
     }
 
     public static void DrawMockWindow(
@@ -73,47 +81,57 @@ internal static class DeckCard
         ImGui.SetNextWindowSize(new Vector2(860f, 520f), ImGuiCond.FirstUseEver);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, Rgb(0x12, 0x0E, 0x17));
         ImGui.PushStyleColor(ImGuiCol.Border, Rgb(0x8D, 0x73, 0x54));
-        var open = mockOpen;
-        if (!ImGui.Begin("PetoDex deck mock", ref open, ImGuiWindowFlags.NoCollapse))
+        try
         {
-            mockOpen = open;
-            ImGui.End();
-            ImGui.PopStyleColor(2);
-            return;
-        }
-
-        mockOpen = open;
-        using (fonts.Ui.Push())
-        {
-            ImGui.TextColored(Rgb(0xF2, 0xC8, 0x88), "Mock deck cards");
-            ImGui.TextColored(Rgb(0xBE, 0xAA, 0xBA), "Click a card to turn it over. Front is the playing card. Back is the PetoDex art.");
-            ImGui.Spacing();
-
-            const float scale = 0.62f;
-            var size = new Vector2(Width * scale, Height * scale);
-            for (var i = 0; i < Mocks.Length; i++)
+            var open = mockOpen;
+            if (!ImGui.Begin("PetoDex deck mock", ref open, ImGuiWindowFlags.NoCollapse))
             {
-                if (i > 0)
-                    ImGui.SameLine(0f, 18f);
+                mockOpen = open;
+                ImGui.End();
+                return;
+            }
 
-                ImGui.BeginGroup();
-                var pos = ImGui.GetCursorScreenPos();
-                if (ImGui.InvisibleButton("##mock-card-" + i, size))
-                    mockBack[i] = !mockBack[i];
+            try
+            {
+                mockOpen = open;
+                using (fonts.Ui.Push())
+                {
+                    ImGui.TextColored(Rgb(0xF2, 0xC8, 0x88), "Mock deck cards");
+                    ImGui.TextColored(Rgb(0xBE, 0xAA, 0xBA), "Click a card to turn it over. Front is the playing card. Back is the PetoDex art.");
+                    ImGui.Spacing();
 
-                var draw = ImGui.GetWindowDrawList();
-                if (mockBack[i])
-                    DrawBack(draw, pos, scale, seal, fonts);
-                else
-                    DrawFront(draw, pos, scale, Mocks[i], portrait, portraitWidth, portraitHeight, fonts);
+                    const float scale = 0.62f;
+                    var size = new Vector2(Width * scale, Height * scale);
+                    for (var i = 0; i < Mocks.Length; i++)
+                    {
+                        if (i > 0)
+                            ImGui.SameLine(0f, 18f);
 
-                ImGui.TextColored(Rgb(0xF4, 0xEF, 0xE6), Label(Mocks[i].Rarity));
-                ImGui.EndGroup();
+                        ImGui.BeginGroup();
+                        var pos = ImGui.GetCursorScreenPos();
+                        if (ImGui.InvisibleButton("##mock-card-" + i, size))
+                            mockBack[i] = !mockBack[i];
+
+                        var draw = ImGui.GetWindowDrawList();
+                        if (mockBack[i])
+                            DrawBack(draw, pos, scale, seal, fonts);
+                        else
+                            DrawFront(draw, pos, scale, Mocks[i], portrait, portraitWidth, portraitHeight, fonts);
+
+                        ImGui.TextColored(Rgb(0xF4, 0xEF, 0xE6), Label(Mocks[i].Rarity));
+                        ImGui.EndGroup();
+                    }
+                }
+            }
+            finally
+            {
+                ImGui.End();
             }
         }
-
-        ImGui.End();
-        ImGui.PopStyleColor(2);
+        finally
+        {
+            ImGui.PopStyleColor(2);
+        }
     }
 
     public static void ResetMock()
@@ -140,6 +158,18 @@ internal static class DeckCard
         var width = Width * scale;
         var height = Height * scaleY;
         var plane = new CardFace.Plane(origin, width, height, tilt);
+        if (card.Land)
+        {
+            DrawLand(draw, plane, scale, scaleY, faceScale, card, portrait, portraitWidth, portraitHeight, fonts);
+            return;
+        }
+
+        if (card.Magic)
+        {
+            DrawMagic(draw, plane, scale, scaleY, faceScale, card, portrait, portraitWidth, portraitHeight, fonts);
+            return;
+        }
+
         var frame = card.Trap ? TrapFrame() : card.Spell ? SpellFrame() : card.Fusion ? FusionFrame() : Frame(card.Rarity);
 
         CardFace.FillRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Outer));
@@ -189,12 +219,127 @@ internal static class DeckCard
         FillLocal(draw, plane, 22f * scale, 280f * scaleY, (Width - 44f) * scale, 198f * scaleY, Color(frame.Paper));
         StrokeLocal(draw, plane, 22f * scale, 280f * scaleY, (Width - 44f) * scale, 198f * scaleY, Color(frame.Edge), 1f);
         if (faceScale >= 0.4f)
-            DrawWrappedOnPlane(draw, plane, fonts.Body, 12f * faceScale, card.Text, new Vector2(30f * scale, 286f * scaleY), new Vector2((Width - 30f) * scale, 472f * scaleY), Rgb(0x2A, 0x1C, 0x14));
+            DrawCardText(draw, plane, fonts, 12f * faceScale, card.Text, new Vector2(30f * scale, 286f * scaleY), new Vector2((Width - 30f) * scale, 472f * scaleY));
 
         CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 12f * faceScale, card.Code, new Vector2(22f * scale, 492f * scaleY), frame.NameInk);
         var stats = card.Trap ? "TRAP" : card.Spell ? "SPELL" : "ATK/" + card.Attack + "  DEF/" + card.Defense;
         CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 14f * faceScale, stats, new Vector2(150f * scale, 490f * scaleY), frame.NameInk);
         CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 11f * faceScale, card.Owner, new Vector2(22f * scale, 512f * scaleY), frame.SoftInk);
+    }
+
+    private static void DrawLand(
+        ImDrawListPtr draw,
+        CardFace.Plane plane,
+        float scale,
+        float scaleY,
+        float faceScale,
+        Face card,
+        IDalamudTextureWrap? portrait,
+        int portraitWidth,
+        int portraitHeight,
+        CardFonts fonts)
+    {
+        var frame = LandFrame(card.Name);
+        CardFace.FillRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Outer));
+        CardFace.FillRoundPlane(draw, plane, 8f * faceScale, 5f * faceScale, Color(frame.Inner));
+        CardFace.StrokeRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Edge), Math.Max(1.4f, 2.4f * faceScale));
+
+        FillLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Plate));
+        StrokeLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Edge), 1f);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 20f * faceScale, Clip(fonts.Name, 20f * faceScale, card.Name, (Width - 78f) * scale), new Vector2(24f * scale, 22f * scaleY), frame.NameInk);
+
+        var pip = plane.Project((Width - 34f) * scale, 33f * scaleY);
+        var pipScale = plane.Scale((Width - 34f) * scale, 33f * scaleY);
+        draw.AddCircleFilled(pip, 12f * faceScale * pipScale, Color(frame.Orb), 24);
+        draw.AddCircle(pip, 12f * faceScale * pipScale, Color(frame.Edge), 24, Math.Max(1f, 1.5f * faceScale));
+        CardFace.DrawOnPlane(draw, plane, fonts.Name, 13f * faceScale, LandMark(card), new Vector2((Width - 34f) * scale, 26f * scaleY), frame.NameInk);
+
+        var artLocal = new Vector2(18f * scale, 60f * scaleY);
+        var artSize = new Vector2((Width - 36f) * scale, 286f * scaleY);
+        FillLocal(draw, plane, artLocal.X, artLocal.Y, artSize.X, artSize.Y, Color(Rgb(0x1A, 0x14, 0x20)));
+        if (portrait != null && portraitWidth > 0 && portraitHeight > 0)
+        {
+            CoverUv(portraitWidth, portraitHeight, artSize.X, artSize.Y, out var uv0, out var uv1);
+            CardFace.DrawWarpedImage(draw, plane, portrait.Handle, artLocal, artSize, uv0, uv1, 0xFFFFFFFF);
+        }
+        else
+        {
+            CardFace.DrawOnPlane(draw, plane, fonts.Name, 42f * faceScale, Initial(card.Name), artLocal + artSize * 0.5f - new Vector2(0f, 21f * faceScale), Rgb(0xF4, 0xEF, 0xE6));
+        }
+
+        StrokeLocal(draw, plane, artLocal.X, artLocal.Y, artSize.X, artSize.Y, Color(frame.Edge), Math.Max(1.2f, 2f * faceScale));
+
+        FillLocal(draw, plane, 18f * scale, 356f * scaleY, (Width - 36f) * scale, 26f * scaleY, Color(frame.Plate));
+        StrokeLocal(draw, plane, 18f * scale, 356f * scaleY, (Width - 36f) * scale, 26f * scaleY, Color(frame.Edge), 1f);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 14f * faceScale, card.TypeLine, new Vector2(26f * scale, 361f * scaleY), frame.NameInk);
+
+        FillLocal(draw, plane, 18f * scale, 392f * scaleY, (Width - 36f) * scale, 100f * scaleY, Color(frame.Paper));
+        StrokeLocal(draw, plane, 18f * scale, 392f * scaleY, (Width - 36f) * scale, 100f * scaleY, Color(frame.Edge), 1f);
+        if (faceScale >= 0.4f)
+            DrawCardText(draw, plane, fonts, 13f * faceScale, card.Text, new Vector2(26f * scale, 400f * scaleY), new Vector2((Width - 26f) * scale, 484f * scaleY));
+
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 12f * faceScale, card.Code, new Vector2(20f * scale, 504f * scaleY), frame.NameInk);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 11f * faceScale, card.Owner, new Vector2(20f * scale, 520f * scaleY), frame.SoftInk);
+    }
+
+    private static void DrawMagic(
+        ImDrawListPtr draw,
+        CardFace.Plane plane,
+        float scale,
+        float scaleY,
+        float faceScale,
+        Face card,
+        IDalamudTextureWrap? portrait,
+        int portraitWidth,
+        int portraitHeight,
+        CardFonts fonts)
+    {
+        var frame = MagicFrame(card);
+        CardFace.FillRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Outer));
+        CardFace.FillRoundPlane(draw, plane, 8f * faceScale, 5f * faceScale, Color(frame.Inner));
+        CardFace.StrokeRoundPlane(draw, plane, 0f, 8f * faceScale, Color(frame.Edge), Math.Max(1.4f, 2.4f * faceScale));
+
+        var cost = card.Cost;
+        var costWidth = cost.Length == 0 ? 0f : Math.Min(92f, 18f + cost.Length * 9f);
+        FillLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Plate));
+        StrokeLocal(draw, plane, 16f * scale, 16f * scaleY, (Width - 32f) * scale, 34f * scaleY, Color(frame.Edge), 1f);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 20f * faceScale, Clip(fonts.Name, 20f * faceScale, card.Name, (Width - 48f - costWidth) * scale), new Vector2(24f * scale, 22f * scaleY), frame.NameInk);
+        if (cost.Length > 0)
+            CardFace.DrawOnPlaneLeft(draw, plane, fonts.Name, 16f * faceScale, cost, new Vector2((Width - 22f - costWidth) * scale, 24f * scaleY), frame.NameInk);
+
+        var artLocal = new Vector2(18f * scale, 58f * scaleY);
+        var artSize = new Vector2((Width - 36f) * scale, 248f * scaleY);
+        FillLocal(draw, plane, artLocal.X, artLocal.Y, artSize.X, artSize.Y, Color(Rgb(0x1A, 0x14, 0x20)));
+        if (portrait != null && portraitWidth > 0 && portraitHeight > 0)
+        {
+            CoverUv(portraitWidth, portraitHeight, artSize.X, artSize.Y, out var uv0, out var uv1);
+            CardFace.DrawWarpedImage(draw, plane, portrait.Handle, artLocal, artSize, uv0, uv1, 0xFFFFFFFF);
+        }
+        else
+        {
+            CardFace.DrawOnPlane(draw, plane, fonts.Name, 42f * faceScale, Initial(card.Name), artLocal + artSize * 0.5f - new Vector2(0f, 21f * faceScale), Rgb(0xF4, 0xEF, 0xE6));
+        }
+
+        StrokeLocal(draw, plane, artLocal.X, artLocal.Y, artSize.X, artSize.Y, Color(frame.Edge), Math.Max(1.2f, 2f * faceScale));
+
+        FillLocal(draw, plane, 18f * scale, 314f * scaleY, (Width - 36f) * scale, 26f * scaleY, Color(frame.Plate));
+        StrokeLocal(draw, plane, 18f * scale, 314f * scaleY, (Width - 36f) * scale, 26f * scaleY, Color(frame.Edge), 1f);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 14f * faceScale, Clip(fonts.Body, 14f * faceScale, card.TypeLine, (Width - 52f) * scale), new Vector2(26f * scale, 319f * scaleY), frame.NameInk);
+
+        var textBottom = card.Creature ? 468f : 492f;
+        FillLocal(draw, plane, 18f * scale, 348f * scaleY, (Width - 36f) * scale, (textBottom - 348f) * scaleY, Color(frame.Paper));
+        StrokeLocal(draw, plane, 18f * scale, 348f * scaleY, (Width - 36f) * scale, (textBottom - 348f) * scaleY, Color(frame.Edge), 1f);
+        if (faceScale >= 0.4f)
+            DrawCardText(draw, plane, fonts, 13f * faceScale, card.Text, new Vector2(26f * scale, 356f * scaleY), new Vector2((Width - 26f) * scale, (textBottom - 8f) * scaleY));
+
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 12f * faceScale, card.Code, new Vector2(20f * scale, 504f * scaleY), frame.NameInk);
+        CardFace.DrawOnPlaneLeft(draw, plane, fonts.Body, 11f * faceScale, card.Owner, new Vector2(20f * scale, 520f * scaleY), frame.SoftInk);
+        if (card.Creature)
+        {
+            FillLocal(draw, plane, (Width - 78f) * scale, 496f * scaleY, 58f * scale, 26f * scaleY, Color(frame.Plate));
+            StrokeLocal(draw, plane, (Width - 78f) * scale, 496f * scaleY, 58f * scale, 26f * scaleY, Color(frame.Edge), 1f);
+            CardFace.DrawOnPlane(draw, plane, fonts.Name, 16f * faceScale, card.Attack + "/" + card.Defense, new Vector2((Width - 49f) * scale, 501f * scaleY), frame.NameInk);
+        }
     }
 
     public static void DrawBack(
@@ -265,6 +410,53 @@ internal static class DeckCard
             plane.Project(x, y + height),
             color,
             thickness);
+    }
+
+    private static void DrawCardText(
+        ImDrawListPtr draw,
+        CardFace.Plane plane,
+        CardFonts fonts,
+        float size,
+        string text,
+        Vector2 min,
+        Vector2 max)
+    {
+        SplitFlavor(text, out var rules, out var flavor);
+        var rulesBottom = max.Y;
+        if (flavor.Length > 0)
+        {
+            var flavorSize = size * 0.92f;
+            var flavorLines = Wrap(fonts.Flavor, flavorSize, flavor, Math.Max(8f, max.X - min.X));
+            var flavorStep = flavorSize + 3f * (flavorSize / Math.Max(size, 0.01f));
+            var flavorHeight = flavorLines.Count * flavorStep;
+            var flavorTop = max.Y - flavorHeight;
+            rulesBottom = flavorTop - 8f * (size / 13f);
+            var y = flavorTop;
+            foreach (var line in flavorLines)
+            {
+                CardFace.DrawOnPlaneLeft(draw, plane, fonts.Flavor, flavorSize, line, new Vector2(min.X, y), Rgb(0x8A, 0x7C, 0x6E));
+                y += flavorStep;
+            }
+        }
+
+        if (rules.Length > 0 && rulesBottom > min.Y)
+            DrawWrappedOnPlane(draw, plane, fonts.Body, size, rules, min, new Vector2(max.X, rulesBottom), Rgb(0x2A, 0x1C, 0x14));
+    }
+
+    private static void SplitFlavor(string text, out string rules, out string flavor)
+    {
+        rules = text;
+        flavor = "";
+        var split = text.LastIndexOf("\n\"", StringComparison.Ordinal);
+        if (split < 0)
+            return;
+
+        var tail = text[(split + 1)..].Trim();
+        if (tail.Length < 2 || tail[0] != '"' || tail[^1] != '"')
+            return;
+
+        rules = text[..split].TrimEnd();
+        flavor = tail;
     }
 
     private static void DrawWrappedOnPlane(
@@ -374,6 +566,127 @@ internal static class DeckCard
             Rgb(0x12, 0x2C, 0x24),
             Rgb(0x2E, 0x54, 0x46),
             Rgb(0x2E, 0x8A, 0x68));
+    }
+
+    private static Palette LandFrame(string name)
+    {
+        return name switch
+        {
+            "Crossroads" => new Palette(
+                Rgb(0x1C, 0x3A, 0x62),
+                Rgb(0x6A, 0x9A, 0xC8),
+                Rgb(0xD0, 0xE4, 0xF6),
+                Rgb(0xD7, 0xE6, 0xF4),
+                Rgb(0xE8, 0xF1, 0xF8),
+                Rgb(0x14, 0x24, 0x38),
+                Rgb(0x2E, 0x4A, 0x66),
+                Rgb(0x4A, 0x86, 0xC4)),
+            "Bonfire" => new Palette(
+                Rgb(0x6A, 0x24, 0x16),
+                Rgb(0xC4, 0x5A, 0x32),
+                Rgb(0xF2, 0xC0, 0x96),
+                Rgb(0xF0, 0xC8, 0xA4),
+                Rgb(0xF6, 0xE4, 0xD2),
+                Rgb(0x3A, 0x14, 0x0C),
+                Rgb(0x6A, 0x32, 0x1C),
+                Rgb(0xD0, 0x5A, 0x28)),
+            "Homestead" => new Palette(
+                Rgb(0x1E, 0x4E, 0x2C),
+                Rgb(0x62, 0xA0, 0x58),
+                Rgb(0xC8, 0xE4, 0xB4),
+                Rgb(0xD6, 0xEA, 0xC4),
+                Rgb(0xE8, 0xF2, 0xDC),
+                Rgb(0x14, 0x2C, 0x18),
+                Rgb(0x2E, 0x52, 0x30),
+                Rgb(0x4A, 0x8A, 0x42)),
+            "Estate" => new Palette(
+                Rgb(0x2A, 0x18, 0x38),
+                Rgb(0x6A, 0x4A, 0x82),
+                Rgb(0xD4, 0xBE, 0xE4),
+                Rgb(0xE0, 0xD0, 0xEA),
+                Rgb(0xEE, 0xE4, 0xF2),
+                Rgb(0x24, 0x14, 0x30),
+                Rgb(0x4A, 0x34, 0x5A),
+                Rgb(0x6A, 0x48, 0x86)),
+            _ => new Palette(
+                Rgb(0x8A, 0x72, 0x38),
+                Rgb(0xE0, 0xC8, 0x78),
+                Rgb(0xF6, 0xE8, 0xB4),
+                Rgb(0xF3, 0xE6, 0xC0),
+                Rgb(0xF8, 0xF1, 0xDC),
+                Rgb(0x3A, 0x2A, 0x10),
+                Rgb(0x6A, 0x52, 0x24),
+                Rgb(0xD0, 0xB0, 0x58)),
+        };
+    }
+
+    private static Palette MagicFrame(Face card)
+    {
+        var devotion = card.Cost.Contains('D');
+        var independence = card.Cost.Contains('I');
+        var impulse = card.Cost.Contains('P');
+        var authority = card.Cost.Contains('A');
+        var kinship = card.Cost.Contains('K');
+        if (devotion && impulse)
+        {
+            return new Palette(
+                Rgb(0x5A, 0x32, 0x22),
+                Rgb(0xC4, 0x7A, 0x3A),
+                Rgb(0xF0, 0xD2, 0xA4),
+                Rgb(0xF3, 0xE2, 0xC4),
+                Rgb(0xF8, 0xF0, 0xDC),
+                Rgb(0x3A, 0x1C, 0x10),
+                Rgb(0x6A, 0x3E, 0x24),
+                Rgb(0xD0, 0x6A, 0x32));
+        }
+
+        if (devotion && independence)
+        {
+            return new Palette(
+                Rgb(0x2A, 0x3A, 0x58),
+                Rgb(0xC4, 0xB0, 0x6A),
+                Rgb(0xE4, 0xDC, 0xC8),
+                Rgb(0xE8, 0xE4, 0xF0),
+                Rgb(0xF2, 0xEE, 0xF6),
+                Rgb(0x1A, 0x22, 0x34),
+                Rgb(0x3A, 0x46, 0x5C),
+                Rgb(0x6A, 0x8A, 0xC4));
+        }
+
+        if (devotion)
+            return LandFrame("Sanctuary");
+        if (independence)
+            return LandFrame("Crossroads");
+        if (impulse)
+            return LandFrame("Bonfire");
+        if (authority && kinship)
+        {
+            return new Palette(
+                Rgb(0x24, 0x1C, 0x28),
+                Rgb(0x6A, 0x78, 0x52),
+                Rgb(0xD8, 0xD0, 0xC4),
+                Rgb(0xE4, 0xDC, 0xD0),
+                Rgb(0xF0, 0xEA, 0xE0),
+                Rgb(0x1C, 0x16, 0x20),
+                Rgb(0x3E, 0x3A, 0x34),
+                Rgb(0x6A, 0x5A, 0x78));
+        }
+
+        if (authority)
+            return LandFrame("Estate");
+        if (kinship)
+            return LandFrame("Homestead");
+        return LandFrame("");
+    }
+
+    private static string LandMark(Face card)
+    {
+        var line = card.TypeLine;
+        var split = line.LastIndexOf('—');
+        if (split < 0)
+            split = line.LastIndexOf('-');
+        var identity = split >= 0 && split + 1 < line.Length ? line[(split + 1)..].Trim() : "";
+        return identity.Length == 0 ? "L" : identity[..1].ToUpperInvariant();
     }
 
     private static Palette Frame(Rarity rarity)

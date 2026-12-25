@@ -8,6 +8,7 @@ internal sealed class CardFonts : IDisposable
 {
     public IFontHandle Name { get; }
     public IFontHandle Body { get; }
+    public IFontHandle Flavor { get; }
     public IFontHandle Ui { get; }
     public IFontHandle Kanji { get; }
 
@@ -15,6 +16,7 @@ internal sealed class CardFonts : IDisposable
     {
         Name = Load(atlas, FirstExisting(@"C:\Windows\Fonts\georgiab.ttf", @"C:\Windows\Fonts\pala.ttf"), 28, japanese: false);
         Body = Load(atlas, FirstExisting(@"C:\Windows\Fonts\georgia.ttf", @"C:\Windows\Fonts\pala.ttf"), 22, japanese: false);
+        Flavor = Load(atlas, FirstExisting(@"C:\Windows\Fonts\georgiai.ttf", @"C:\Windows\Fonts\palai.ttf", @"C:\Windows\Fonts\georgia.ttf"), 22, japanese: false);
         Ui = Load(atlas, FirstExisting(@"C:\Windows\Fonts\georgia.ttf", @"C:\Windows\Fonts\pala.ttf"), 16, japanese: false);
         Kanji = Load(atlas, FirstExisting(@"C:\Windows\Fonts\YuGothM.ttc", @"C:\Windows\Fonts\malgun.ttf", @"C:\Windows\Fonts\msgothic.ttc"), 26, japanese: true);
     }
@@ -23,6 +25,7 @@ internal sealed class CardFonts : IDisposable
     {
         Name.Dispose();
         Body.Dispose();
+        Flavor.Dispose();
         Ui.Dispose();
         Kanji.Dispose();
     }

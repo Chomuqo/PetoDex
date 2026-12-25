@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.5.1.0</Version>
+    <Version>0.6.0.0</Version>
     <Author>Shia</Author>
     <Name>PetoDex</Name>
     <Punchline>PetoDex cards, collection, and paired duels.</Punchline>
@@ -21,6 +21,9 @@
     <EmbeddedResource Include="cecilia-behave.jpg" />
     <EmbeddedResource Include="cecilia-the-heart.jpg" />
     <EmbeddedResource Include="cecilia-nuris-furry.jpg" />
+    <EmbeddedResource Include="cecilia-loyal-pet.jpg" />
+    <EmbeddedResource Include="cecilia-spoiled-pet.jpg" />
+    <EmbeddedResource Include="cecilia-grouchy-pet.jpg" />
     <EmbeddedResource Include="shia-i-told-you-so.jpg" />
     <EmbeddedResource Include="shia-benevolent-micromanagement.jpg" />
     <EmbeddedResource Include="shia-contingency-plan.jpg" />
@@ -28,5 +31,17 @@
     <EmbeddedResource Include="shia-trashy-pet.jpg" />
     <EmbeddedResource Include="shia-the-shank.jpg" />
     <EmbeddedResource Include="shia-unleashed.jpg" />
+    <EmbeddedResource Include="kiku.jpg" />
+    <EmbeddedResource Include="kiku-apprentice.jpg" />
+    <EmbeddedResource Include="kiku-ascendant.jpg" />
+    <EmbeddedResource Include="kiku-first-step.jpg" />
+    <EmbeddedResource Include="kiku-higher-standard.jpg" />
+    <EmbeddedResource Include="kiku-outgrow.jpg" />
+    <EmbeddedResource Include="kiku-earn-it.jpg" />
+    <EmbeddedResource Include="land-sanctuary.jpg" />
+    <EmbeddedResource Include="land-crossroads.jpg" />
+    <EmbeddedResource Include="land-bonfire.jpg" />
+    <EmbeddedResource Include="land-homestead.jpg" />
+    <EmbeddedResource Include="land-estate.jpg" />
   </ItemGroup>
 </Project>

@@ -7,12 +7,49 @@ namespace PetoDex;
 
 internal static class DeckBook
 {
+    public const string GeneralId = "general";
+
+    public static List<Deck.Card> General()
+    {
+        return
+        [
+            Land("sanctuary", "Sanctuary", "Devotion", "land-sanctuary", "Rules, documentation, and a clean place to stand."),
+            Land("crossroads", "Crossroads", "Independence", "land-crossroads", "Cool blues, and a road that does not forgive hesitation."),
+            Land("bonfire", "Bonfire", "Impulse", "land-bonfire", "Heat, ambition, and the next inch."),
+            Land("homestead", "Homestead", "Kinship", "land-homestead"),
+            Land("estate", "Estate", "Authority", "land-estate"),
+        ];
+    }
+
+    private static Deck.Card Land(string id, string title, string color, string art, string flavor = "")
+    {
+        var body = "Tap: Add one " + color + " essence to your essence pool.";
+        if (flavor.Length > 0)
+            body += "\n\"" + flavor + "\"";
+        return Card(id, title, body, false, DeckCard.Rarity.Common, 1, 0, 0, "Land — " + color, art, land: true);
+    }
+
+    private static Deck.Card Magic(string id, string title, string body, DeckCard.Rarity rarity, string cost, bool creature, int power, int toughness, string typeLine, string art, bool spell = false)
+    {
+        var level = 0;
+        foreach (var mark in cost)
+        {
+            if (char.IsLetter(mark))
+                level++;
+            else if (char.IsDigit(mark))
+                level += mark - '0';
+        }
+
+        return Card(id, title, body, false, rarity, Math.Clamp(level, 1, 8), power, toughness, typeLine, art, spell, magic: true, cost: cost, creature: creature);
+    }
+
     private sealed record Assignment(string Match, Func<JsonElement, List<Deck.Card>> Build);
 
     private static readonly Assignment[] Assignments =
     [
         new("cecilia", Cecilia),
         new("shia", Shia),
+        new("kiku", Kiku),
     ];
 
     public static List<Deck.Card>? For(JsonElement profile)
@@ -62,91 +99,18 @@ internal static class DeckBook
                 Text(profile, "kind"),
                 Text(profile, "title"),
                 Text(profile, "rarity")), true, DeckCard.Rarity.Common, 1, 0, 0, "General"),
-            Card(
-                "mistress-privilege",
-                "Mistress Privilege",
-                "Continuous Effect: This card is always treated as a correct play, even when it was wrong. Negate any effect that would correct it. If an ally tries to help, you may snap at them, then quietly use the help anyway.",
-                false,
-                DeckCard.Rarity.Ultra,
-                8,
-                2600,
-                2200,
-                "Privilege",
-                "cecilia-privilege"),
-            Card(
-                "hurty-fangy",
-                "Hurty Fangy",
-                "Pay 800 LP; inflict 1600 damage to your opponent. If this card's controller has a toothache, her tolerance becomes 0: pay 400 LP instead and inflict 2400 damage.",
-                false,
-                DeckCard.Rarity.Rare,
-                1,
-                0,
-                0,
-                "Spell Card",
-                "cecilia-hurty-fangy",
-                true),
-            Card(
-                "finger-snap",
-                "Snap",
-                "Take control of every card your opponent controls that belongs to a PetoDex pet deck. Cards from any other deck are unaffected.",
-                false,
-                DeckCard.Rarity.Ultra,
-                1,
-                0,
-                0,
-                "Spell Card",
-                "cecilia-finger-snap",
-                true),
-            Card(
-                "mistress-time",
-                "Mistress time",
-                "Continuous Trap: While this card is face-up on the field, your opponent cannot interact with you, except with Spell Cards.",
-                false,
-                DeckCard.Rarity.Ultra,
-                1,
-                0,
-                0,
-                "Trap Card",
-                "cecilia-mistress-time",
-                false,
-                true),
-            Card(
-                "behave",
-                "Behave",
-                "Remove all negative effects and statuses from cards you control.",
-                false,
-                DeckCard.Rarity.Rare,
-                1,
-                0,
-                0,
-                "Spell Card",
-                "cecilia-behave",
-                true),
-            Card(
-                "the-heart",
-                "The Heart",
-                "Each other pet card you control gains 300 ATK and DEF. Once per duel: return all destroyed pet cards you control to the field with 100 DEF.",
-                false,
-                DeckCard.Rarity.Ultra,
-                8,
-                1800,
-                2800,
-                "Household",
-                "cecilia-the-heart"),
-            Card(
-                "nuris-furry",
-                "Nuri's Furry",
-                "You were warned. You should have left my pets alone.\nMama Bear Protocol: When a pet you control is threatened or attacked, clear all negative effects from your pets. Your pets take no damage or hostile effects this turn. This card becomes FURIOUS for 3 turns. While FURIOUS, each hostile action against your pets deals 400 damage, plus 200 for each pet under threat.\nYou Touched My Pets: This card cannot be forced to retreat, silenced, or controlled until FURIOUS ends.\nNuri is a very loving person. This is not a contradiction.",
-                false,
-                DeckCard.Rarity.Ultra,
-                8,
-                2800,
-                2200,
-                "Fusion / Berserk",
-                "cecilia-nuris-furry",
-                false,
-                false,
-                true),
+            Land("estate", "Estate", "Authority", "land-estate"),
+            Land("homestead", "Homestead", "Kinship", "land-homestead"),
+            Magic("loyal-pet", "Loyal Pet", "No abilities.", DeckCard.Rarity.Common, "{K}", true, 1, 2, "Summon Pet Beast", "cecilia-loyal-pet"),
+            Magic("spoiled-pet", "Spoiled Pet", "Whenever Spoiled Pet deals combat damage to an opponent, you gain 1 life.", DeckCard.Rarity.Common, "{1K}", true, 2, 2, "Summon Pet Beast", "cecilia-spoiled-pet"),
+            Magic("grouchy-pet", "Grouchy Pet", "When Grouchy Pet attacks, it gets +1/+0 until end of turn.", DeckCard.Rarity.Common, "{1A}", true, 2, 1, "Summon Pet Beast", "cecilia-grouchy-pet"),
+            Magic("mistress-privilege", "Mistress Privilege", "Mistress Privilege can't be countered.", DeckCard.Rarity.Ultra, "{2A}", true, 3, 3, "Summon Human Noble", "cecilia-privilege"),
+            Magic("the-heart", "The Heart", "Other Pet Summons you control get +1/+1. Once during the game: return all Pet Summon cards from your graveyard to your hand.\n\"The household remembers every name.\"", DeckCard.Rarity.Ultra, "{2K}", true, 1, 3, "Summon Spirit", "cecilia-the-heart"),
+            Magic("nuris-furry", "Nuri's Furry", "Whenever a Pet you control is dealt damage, Nuri's Furry gets +2/+2 until end of turn.", DeckCard.Rarity.Ultra, "{2AK}", true, 4, 4, "Summon Human Berserker", "cecilia-nuris-furry"),
+            Magic("hurty-fangy", "Hurty Fangy", "Hurty Fangy deals 3 damage to target opponent. You may pay 2 life. If you do, it deals 4 damage instead.", DeckCard.Rarity.Rare, "{A}", false, 0, 0, "Sorcery", "cecilia-hurty-fangy", spell: true),
+            Magic("finger-snap", "Snap", "Gain control of target Pet Summon an opponent controls.\n\"Those belong on my side of the leash.\"", DeckCard.Rarity.Ultra, "{1A}", false, 0, 0, "Sorcery", "cecilia-finger-snap", spell: true),
+            Magic("mistress-time", "Mistress time", "Summons your opponents control can't attack.\n\"You may speak when spoken to. You weren't.\"", DeckCard.Rarity.Ultra, "{1A}", false, 0, 0, "Enchantment", "cecilia-mistress-time", spell: true),
+            Magic("behave", "Behave", "Pets you control gain protection this turn: prevent all damage that would be dealt to them and they can't be the target of spells.", DeckCard.Rarity.Rare, "{K}", false, 0, 0, "Instant", "cecilia-behave", spell: true),
         ];
     }
 
@@ -163,98 +127,47 @@ internal static class DeckBook
                 Text(profile, "kind"),
                 Text(profile, "title"),
                 Text(profile, "rarity")), true, DeckCard.Rarity.Common, 1, 0, 0, "General"),
-            Card(
-                "i-told-you-so",
-                "I Told you so",
-                "Quick-Play: When your opponent activates a monster effect, you can reveal this card and negate that effect if you control a Shia monster. If the effect is negated, draw 1 card.\n\"We discussed this. At length.\"",
-                false,
-                DeckCard.Rarity.Rare,
-                1,
-                0,
-                0,
-                "Quick-Play Spell",
-                "shia-i-told-you-so",
-                true),
-            Card(
-                "benevolent-micromanagement",
-                "The Fixer",
-                "Once per turn, target 1 Shia monster you control. It gains 500 ATK and DEF. If it would be destroyed or have its effects negated, you can send this card to the GY instead.\n\"Please stop making me fix everything.\"",
-                false,
-                DeckCard.Rarity.Rare,
-                1,
-                0,
-                0,
-                "Continuous Spell",
-                "shia-benevolent-micromanagement",
-                true),
-            Card(
-                "contingency-plan",
-                "Contingency Plan",
-                "Special Summon 1 Shia monster from your GY. If you control a Fusion monster, you can also add 1 Shia Trap from your GY to your hand. You can only activate 1 Contingency Plan per turn.\n\"There was a backup plan for the backup plan.\"",
-                false,
-                DeckCard.Rarity.Common,
-                1,
-                0,
-                0,
-                "Normal Spell",
-                "shia-contingency-plan",
-                true),
-            Card(
-                "blonde",
-                "Blonde",
-                "Once per turn, when your opponent activates a card or effect that targets a Petcord card you control, you can negate that effect. If this card successfully negates an effect, you can add 1 Shia Spell or Trap from your GY to your hand.\n\"I don't need recognition. I need results.\"",
-                false,
-                DeckCard.Rarity.Ultra,
-                4,
-                1900,
-                1600,
-                "Spellcaster / Effect",
-                "shia-blonde"),
-            Card(
-                "trashy-pet",
-                "Trashy Pet",
-                "When this card is destroyed by battle or card effect, you can Special Summon it from your GY during your next Standby Phase. While this card is on the field, you can reduce the ATK of one opponent's monster by 300 once per turn. If you control another Shia monster, Trashy Pet cannot be destroyed by battle.\n\"Nobody knows why she's here. Nobody has the heart to kick her out.\"",
-                false,
-                DeckCard.Rarity.Common,
-                2,
-                300,
-                200,
-                "Beast / Effect",
-                "shia-trashy-pet"),
-            Card(
-                "the-shank",
-                "The Shank!",
-                "When your opponent Normal or Special Summons a monster: Destroy that monster. If you control a Shia monster when this card is flipped face-up, that monster gains 300 ATK.\n\"No.\"",
-                false,
-                DeckCard.Rarity.Rare,
-                1,
-                0,
-                0,
-                "Normal Trap",
-                "shia-the-shank",
-                false,
-                true),
-            Card(
-                "shia-unleashed",
-                "Shia, Unleashed",
-                "Fusion Materials: \"Blonde\" + \"Trashy Pet\". Once per turn, you can activate 1 Shia Spell or Trap from your GY, ignoring its activation conditions. When your opponent Summons a monster, you can reduce its ATK by 500. If a Shia card you control would be destroyed, you can send 1 card from your hand to the GY instead. If this card destroys an opponent's monster by battle, you can Special Summon \"Trashy Pet\" from your GY. If \"Blonde\" was used as Fusion Material, this card cannot be targeted by your opponent's card effects.\n\"One part meticulous planning. One part absolute nonsense. Somehow, it works.\"",
-                false,
-                DeckCard.Rarity.Ultra,
-                8,
-                2800,
-                2500,
-                "Fusion / Spellcaster",
-                "shia-unleashed",
-                false,
-                false,
-                true),
+            Land("sanctuary", "Sanctuary", "Devotion", "land-sanctuary", "Rules, documentation, and a clean place to stand."),
+            Land("crossroads", "Crossroads", "Independence", "land-crossroads", "Cool blues, and a road that does not forgive hesitation."),
+            Magic("trashy-pet", "Trashy Pet", "Nobody put her on the roster. She showed up anyway. When Trashy Pet is put into the graveyard, return her to play at the beginning of your next upkeep.\n\"Nobody knows why she's here. Nobody has the heart to kick her out.\"", DeckCard.Rarity.Common, "{D}", true, 1, 2, "Summon Pet Beast", "shia-trashy-pet"),
+            Magic("blonde", "Blonde", "Once each turn, when an opponent casts a spell that targets a permanent you control, counter that spell. Treat this as an interrupt. Blonde already filed the objection.\n\"I don't need recognition. I need results.\"", DeckCard.Rarity.Ultra, "{1D}", true, 3, 3, "Summon Pet Human Advisor", "shia-blonde"),
+            Magic("shia-unleashed", "Shia, Unleashed", "You may cast Shia, Unleashed by sacrificing a Summon named Blonde and a Summon named Trashy Pet. When she comes into play, you may cast an instant or sorcery card from your graveyard without paying its essence cost. The paperwork was perfect. The outcome was not.\n\"One part meticulous planning. One part absolute nonsense. Somehow, it works.\"", DeckCard.Rarity.Ultra, "{DI}", true, 5, 5, "Summon Pet Human Spellcaster", "shia-unleashed"),
+            Magic("benevolent-micromanagement", "The Fixer", "Someone has to keep this mess standing. Summons you control get +1/+1.\n\"Please stop making me fix everything.\"", DeckCard.Rarity.Rare, "{D}", false, 0, 0, "Enchantment", "shia-benevolent-micromanagement", spell: true),
+            Magic("i-told-you-so", "I Told you so", "You already covered this. If you control a Summon named Blonde, Trashy Pet, or Shia, Unleashed, counter target spell. If that spell is countered this way, draw a card.\n\"We discussed this. At length.\"", DeckCard.Rarity.Rare, "{1I}", false, 0, 0, "Interrupt", "shia-i-told-you-so", spell: true),
+            Magic("contingency-plan", "Contingency Plan", "The first plan is already in the graveyard. Fetch it. Return target Summon card from your graveyard to your hand. If you control Shia, Unleashed, you may also return target instant or sorcery card from your graveyard to your hand.\n\"There was a backup plan for the backup plan.\"", DeckCard.Rarity.Common, "{1I}", false, 0, 0, "Sorcery", "shia-contingency-plan", spell: true),
+            Magic("the-shank", "The Shank!", "They just arrived. That was the mistake. Destroy target Summon that came into play this turn.\n\"No.\"", DeckCard.Rarity.Rare, "{1I}", false, 0, 0, "Instant", "shia-the-shank", spell: true),
         ];
     }
 
-    private static Deck.Card Card(string id, string title, string body, bool general, DeckCard.Rarity rarity, int level, int attack, int defense, string typeLine, string art = "", bool spell = false, bool trap = false, bool fusion = false)
+    private static List<Deck.Card> Kiku(JsonElement profile)
+    {
+        var name = FaceName(profile);
+        if (name.Length == 0)
+            name = "Kiku";
+
+        return
+        [
+            Card("general", name, Join(
+                name,
+                Text(profile, "kind"),
+                Text(profile, "title"),
+                Text(profile, "rarity")), true, DeckCard.Rarity.Common, 1, 0, 0, "General"),
+            Land("bonfire", "Bonfire", "Impulse", "land-bonfire", "Heat, ambition, and the next inch."),
+            Land("sanctuary", "Sanctuary", "Devotion", "land-sanctuary", "Rules, documentation, and a clean place to stand."),
+            Magic("kiku", "Kiku", "Kiku's power and toughness are each equal to 2 plus the number of other Summons you control.\n\"Good. Now do it better.\"", DeckCard.Rarity.Ultra, "{1DP}", true, 2, 2, "Summon Pet", "kiku"),
+            Magic("apprentice", "Apprentice", "When Apprentice comes into play, target Summon you control gets +1/+1 until end of turn.\n\"Everyone starts somewhere. Stay there and I will be disappointed.\"", DeckCard.Rarity.Common, "{D}", true, 1, 1, "Summon", "kiku-apprentice"),
+            Magic("kiku-ascendant", "Kiku, Ascendant", "You may cast Kiku, Ascendant by sacrificing a Summon named Kiku. When Kiku, Ascendant comes into play, Summons you control get +1/+1 until end of turn.\n\"The horns were never the finished shape.\"", DeckCard.Rarity.Ultra, "{2DP}", true, 4, 5, "Summon Pet", "kiku-ascendant"),
+            Magic("first-step", "First Step", "Target Summon you control gets +0/+2 until end of turn.\n\"Improvement starts with not falling over.\"", DeckCard.Rarity.Common, "{D}", false, 0, 0, "Instant", "kiku-first-step", spell: true),
+            Magic("higher-standard", "Higher Standard", "Summons you control get +1/+0.\n\"Respect is earned. So is the next inch.\"", DeckCard.Rarity.Rare, "{P}", false, 0, 0, "Enchantment", "kiku-higher-standard", spell: true),
+            Magic("outgrow", "Outgrow", "Sacrifice a Summon. Draw two cards.\n\"That version of you is finished.\"", DeckCard.Rarity.Rare, "{1P}", false, 0, 0, "Sorcery", "kiku-outgrow", spell: true),
+            Magic("earn-it", "Earn It", "Prevent the next 3 damage that would be dealt to target Summon you control this turn.\n\"You may try. You will not be handed it.\"", DeckCard.Rarity.Rare, "{1D}", false, 0, 0, "Instant", "kiku-earn-it", spell: true),
+        ];
+    }
+
+    private static Deck.Card Card(string id, string title, string body, bool general, DeckCard.Rarity rarity, int level, int attack, int defense, string typeLine, string art = "", bool spell = false, bool trap = false, bool fusion = false, bool land = false, bool magic = false, string cost = "", bool creature = false)
     {
         body = Clip(body, 800);
-        return new Deck.Card(id, title, body, body.Length > 0, general, rarity, level, attack, defense, typeLine, art, spell, trap, fusion);
+        return new Deck.Card(id, title, body, body.Length > 0, general, rarity, level, attack, defense, typeLine, art, spell, trap, fusion, land, magic, cost, creature);
     }
 
     private static string FaceName(JsonElement profile)

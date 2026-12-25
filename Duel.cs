@@ -6,43 +6,56 @@ namespace PetoDex;
 
 internal enum DuelPhase
 {
+    Untap,
+    Upkeep,
+    Draw,
     Main,
-    Battle,
-    Ended,
+    Attackers,
+    AttackEffects,
+    Blockers,
+    BlockEffects,
+    Damage,
+    Discard,
+    End,
+    Heal,
+    Over,
 }
 
 internal sealed class DuelPiece
 {
     public int Uid { get; init; }
     public DuelCard Card { get; init; } = null!;
-    public int Owner { get; set; }
-    public bool FaceUp { get; set; }
-    public bool Defense { get; set; }
-    public bool Attacked { get; set; }
-    public bool SummonedThisTurn { get; set; }
-    public bool SetThisTurn { get; set; }
-    public bool PositionChanged { get; set; }
-    public int AttackMod { get; set; }
-    public int DefenseMod { get; set; }
-    public bool UsedTurn { get; set; }
-    public bool UsedDuel { get; set; }
-    public int Furious { get; set; }
-    public bool BlondeMaterial { get; set; }
-    public bool ReviveNextStandby { get; set; }
+    public int Controller { get; set; }
+    public bool Tapped { get; set; }
+    public bool Sick { get; set; }
+    public int Damage { get; set; }
+    public int PowerUntilEnd { get; set; }
+    public int ToughUntilEnd { get; set; }
+    public bool PreventUntilEnd { get; set; }
+    public bool UntargetableUntilEnd { get; set; }
+    public bool Attacking { get; set; }
+    public bool WasBlocked { get; set; }
+    public int Blocking { get; set; } = -1;
+    public bool EnteredThisTurn { get; set; }
+    public bool HeartUsed { get; set; }
+    public bool BlondeUsed { get; set; }
+    public bool AttackBonusUsed { get; set; }
+    public int Shield { get; set; }
 }
 
 internal sealed class DuelSide
 {
-    public string Name { get; set; } = "";
-    public int Life { get; set; } = 8000;
+    public string Name { get; init; } = "";
+    public int Life { get; set; } = 20;
     public List<DuelCard> Deck { get; } = [];
-    public List<DuelCard> Extra { get; } = [];
     public List<DuelCard> Hand { get; } = [];
-    public List<DuelPiece> Grave { get; } = [];
-    public DuelPiece?[] Monsters { get; } = new DuelPiece?[5];
-    public DuelPiece?[] Spells { get; } = new DuelPiece?[5];
-    public bool NormalSummoned { get; set; }
-    public bool PetsSafe { get; set; }
+    public List<DuelCard> Grave { get; } = [];
+    public List<DuelPiece> Field { get; } = [];
+    public int[] Mana { get; } = new int[5];
+    public int LandsPlayed { get; set; }
+    public bool Attacked { get; set; }
+    public bool DrewFromEmpty { get; set; }
+    public bool ReturnTrashy { get; set; }
 }
 
 internal sealed class DuelChoice
@@ -58,1229 +71,1275 @@ internal sealed class DuelPrompt
     public List<DuelChoice> Choices { get; init; } = [];
 }
 
+internal sealed class StackItem
+{
+    public int Seat { get; init; }
+    public DuelCard Card { get; init; } = null!;
+    public int TargetUid { get; set; } = -1;
+    public int GraveIndex { get; set; } = -1;
+    public bool PaidLife { get; set; }
+    public bool AltCost { get; set; }
+    public bool Countered { get; set; }
+}
+
 internal sealed class DuelMatch
 {
-    public DuelSide[] Sides { get; } = [new DuelSide(), new DuelSide()];
-    public int Turn { get; private set; }
-    public int TurnNumber { get; private set; } = 1;
-    public DuelPhase Phase { get; private set; } = DuelPhase.Main;
-    public int? Winner { get; private set; }
-    public DuelPrompt? Prompt { get; private set; }
-    public string LastError { get; private set; } = "";
-    public IReadOnlyList<string> Log => log;
-
-    private readonly List<string> log = [];
     private readonly Random rng;
     private int nextUid = 1;
-    private bool skipFirstDraw = true;
-    private Pending? pending;
-    private int attackZone = -1;
+    private int passes;
+    private int pendingTarget = -1;
+    private string pending = "";
+    private DuelCard? pendingCard;
+    private int pendingHand = -1;
+    private bool pendingAlt;
+    private bool declaring;
+    private StackItem? waiting;
+    private int pendingCombat;
+    private int spoiledLife;
 
-    private DuelMatch(int seed)
+    public DuelSide[] Sides { get; }
+    public int Turn { get; private set; }
+    public int TurnNumber { get; private set; }
+    public int Priority { get; private set; }
+    public DuelPhase Phase { get; private set; } = DuelPhase.Upkeep;
+    public int? Winner { get; private set; }
+    public bool DrawGame { get; private set; }
+    public DuelPrompt? Prompt { get; private set; }
+    public string LastError { get; private set; } = "";
+    public List<string> Log { get; } = [];
+    public List<StackItem> Stack { get; } = [];
+    public StackItem? Waiting => waiting;
+
+    private DuelMatch(DuelLoadout you, DuelLoadout foe, int seed)
     {
         rng = new Random(seed);
+        Sides =
+        [
+            new DuelSide { Name = string.IsNullOrWhiteSpace(you.Name) ? "You" : you.Name },
+            new DuelSide { Name = string.IsNullOrWhiteSpace(foe.Name) ? "Opponent" : foe.Name },
+        ];
+        Fill(0, you);
+        Fill(1, foe);
     }
 
-    public static DuelMatch Start(DuelLoadout you, DuelLoadout foe, int seed)
+    public static DuelMatch Start(DuelLoadout you, DuelLoadout foe, int seed = 0)
     {
-        var match = new DuelMatch(seed);
-        match.Load(0, you);
-        match.Load(1, foe);
-        match.Shuffle(match.Sides[0].Deck);
-        match.Shuffle(match.Sides[1].Deck);
-        for (var i = 0; i < 5; i++)
-        {
-            match.Draw(0, silent: true);
-            match.Draw(1, silent: true);
-        }
-
-        match.Note(you.Name + " opens against " + foe.Name + ".");
-        match.BeginTurn();
+        var match = new DuelMatch(you, foe, seed == 0 ? Environment.TickCount : seed);
+        match.Note("The game begins. Both players start with 20 life.");
+        match.Draw(0, 7);
+        match.Draw(1, 7);
+        match.BeginTurn(0);
         return match;
     }
 
-    public int AttackOf(DuelPiece piece)
+    public bool Declaring => declaring;
+
+    public string PhaseName => Phase switch
     {
-        var attack = piece.Card.Attack + piece.AttackMod;
-        if (piece.Card.Pet && HeartBonus(piece.Owner, piece))
-            attack += 300;
-        return Math.Max(0, attack);
-    }
-
-    public int DefenseOf(DuelPiece piece)
-    {
-        var defense = piece.Card.Defense + piece.DefenseMod;
-        if (piece.Card.Pet && HeartBonus(piece.Owner, piece))
-            defense += 300;
-        return Math.Max(0, defense);
-    }
-
-    public bool NormalSummon(int handIndex, bool defense)
-    {
-        if (!CanAct(Turn) || Phase != DuelPhase.Main)
-            return Fail("Summon during your Main Phase.");
-        if (Sides[Turn].NormalSummoned)
-            return Fail("One Normal Summon a turn.");
-        if (!TryHand(handIndex, out var card) || card.Kind != DuelKind.Monster || card.Fusion)
-            return Fail("Choose a monster in your hand.");
-        var zone = FreeMonster(Turn);
-        if (zone < 0)
-            return Fail("No free monster zone.");
-
-        Sides[Turn].Hand.RemoveAt(handIndex);
-        var piece = PlaceMonster(Turn, zone, card, faceUp: true, defense);
-        Sides[Turn].NormalSummoned = true;
-        Note(Sides[Turn].Name + " summons " + card.Title + ".");
-        AfterSummon(Turn, piece);
-        return true;
-    }
-
-    public bool SetFromHand(int handIndex)
-    {
-        if (!CanAct(Turn) || Phase != DuelPhase.Main)
-            return Fail("Set cards during your Main Phase.");
-        if (!TryHand(handIndex, out var card) || card.Fusion)
-            return Fail("Choose a card in your hand.");
-
-        if (card.Kind == DuelKind.Monster)
-        {
-            if (Sides[Turn].NormalSummoned)
-                return Fail("One Normal Summon a turn.");
-            var zone = FreeMonster(Turn);
-            if (zone < 0)
-                return Fail("No free monster zone.");
-            Sides[Turn].Hand.RemoveAt(handIndex);
-            PlaceMonster(Turn, zone, card, faceUp: false, defense: true);
-            Sides[Turn].NormalSummoned = true;
-            Note(Sides[Turn].Name + " sets a monster.");
-            return true;
-        }
-
-        var spellZone = FreeSpell(Turn);
-        if (spellZone < 0)
-            return Fail("No free Spell or Trap zone.");
-        Sides[Turn].Hand.RemoveAt(handIndex);
-        Sides[Turn].Spells[spellZone] = new DuelPiece
-        {
-            Uid = nextUid++,
-            Card = card,
-            Owner = Turn,
-            FaceUp = false,
-            SetThisTurn = true,
-        };
-        Note(Sides[Turn].Name + " sets a card.");
-        return true;
-    }
-
-    public bool ActivateHand(int handIndex)
-    {
-        if (!TryHand(handIndex, out var card))
-            return Fail("Choose a card in your hand.");
-        if (card.Kind == DuelKind.Spell && card.Spell == DuelSpell.Quick)
-            return BeginSpell(Turn, card, handIndex, fromHand: true);
-        if (!CanAct(Turn) || Phase != DuelPhase.Main)
-            return Fail("Activate that during your Main Phase.");
-        if (card.Kind != DuelKind.Spell || card.Spell == DuelSpell.Quick)
-            return Fail("That card is set first, or it is not a Spell.");
-        return BeginSpell(Turn, card, handIndex, fromHand: true);
-    }
-
-    public bool ActivateField(bool monster, int zone)
-    {
-        if (Turn < 0 || Winner != null)
-            return Fail("The duel is over.");
-        if (monster)
-        {
-            var piece = Sides[Turn].Monsters[zone];
-            if (piece == null || !piece.FaceUp)
-                return Fail("Choose a face-up monster.");
-            if (!CanAct(Turn) || Phase != DuelPhase.Main)
-                return Fail("Use monster effects in your Main Phase.");
-            return BeginMonsterEffect(piece);
-        }
-
-        var spell = Sides[Prompt?.Seat ?? Turn].Spells[zone];
-        var seat = Prompt?.Seat ?? Turn;
-        if (spell == null)
-            return Fail("Choose a set card.");
-        if (spell.Card.Kind == DuelKind.Trap)
-            return BeginTrap(seat, spell, zone);
-        if (spell.Card.Spell == DuelSpell.Quick)
-            return BeginSpell(seat, spell.Card, zone, fromHand: false);
-        if (!CanAct(Turn) || Phase != DuelPhase.Main || spell.Owner != Turn)
-            return Fail("Activate that during your Main Phase.");
-        return BeginSpell(Turn, spell.Card, zone, fromHand: false);
-    }
-
-    public bool ChangePosition(int zone)
-    {
-        if (!CanAct(Turn) || Phase != DuelPhase.Main)
-            return Fail("Change position in your Main Phase.");
-        var piece = Sides[Turn].Monsters[zone];
-        if (piece == null)
-            return Fail("Choose a monster.");
-        if (piece.SummonedThisTurn || piece.PositionChanged)
-            return Fail("That monster already changed position.");
-        if (!piece.FaceUp)
-        {
-            piece.FaceUp = true;
-            piece.Defense = false;
-            piece.SummonedThisTurn = true;
-            Note(Sides[Turn].Name + " flip summons " + piece.Card.Title + ".");
-            AfterSummon(Turn, piece);
-            return true;
-        }
-
-        piece.Defense = !piece.Defense;
-        piece.PositionChanged = true;
-        Note(piece.Card.Title + (piece.Defense ? " switches to Defense." : " switches to Attack."));
-        return true;
-    }
-
-    public bool EnterBattle()
-    {
-        if (!CanAct(Turn) || Phase != DuelPhase.Main)
-            return Fail("Battle follows your Main Phase.");
-        if (TurnNumber == 1)
-            return Fail("The first turn has no Battle Phase.");
-        Phase = DuelPhase.Battle;
-        Note(Sides[Turn].Name + " enters the Battle Phase.");
-        return true;
-    }
-
-    public bool Attack(int zone)
-    {
-        if (!CanAct(Turn) || Phase != DuelPhase.Battle)
-            return Fail("Attack during the Battle Phase.");
-        if (Sides[1 - Turn].Spells.Any(piece => piece is { FaceUp: true, Card.Key: "mistress-time" }))
-            return Fail("Mistress time stops the attack.");
-        var piece = Sides[Turn].Monsters[zone];
-        if (piece == null || !piece.FaceUp || piece.Defense || piece.Attacked)
-            return Fail("Choose an Attack Position monster that can still attack.");
-
-        attackZone = zone;
-        var targets = Living(1 - Turn);
-        if (targets.Count == 0)
-            return ResolveAttack(null);
-
-        Prompt = new DuelPrompt
-        {
-            Seat = Turn,
-            Text = "Choose an attack target.",
-            Choices = targets.Select(target => new DuelChoice
-            {
-                Id = "atk:" + target.Uid,
-                Label = target.FaceUp ? target.Card.Title : "Set monster",
-            }).ToList(),
-        };
-        return true;
-    }
-
-    public bool FusionSummon()
-    {
-        if (!CanAct(Turn) || Phase != DuelPhase.Main)
-            return Fail("Fusion Summon in your Main Phase.");
-        var extra = Sides[Turn].Extra.FirstOrDefault(card => card.Key == "shia-unleashed");
-        if (extra == null)
-            return Fail("No Fusion monster is available.");
-        if (!HasMaterial("blonde") || !HasMaterial("trashy-pet"))
-            return Fail("Fusion needs Blonde and Trashy Pet.");
-        var zone = FreeMonster(Turn);
-        if (zone < 0 && !MaterialOnField("blonde") && !MaterialOnField("trashy-pet"))
-            return Fail("No free monster zone.");
-
-        var blonde = TakeMaterial("blonde");
-        TakeMaterial("trashy-pet");
-        if (zone < 0)
-            zone = FreeMonster(Turn);
-        Sides[Turn].Extra.Remove(extra);
-        var piece = PlaceMonster(Turn, zone, extra, faceUp: true, defense: false);
-        piece.BlondeMaterial = blonde;
-        Note(Sides[Turn].Name + " Fusion Summons Shia, Unleashed.");
-        AfterSummon(Turn, piece);
-        return true;
-    }
-
-    public bool EndTurn()
-    {
-        if (!CanAct(Turn))
-            return Fail("Finish the current choice first.");
-        foreach (var side in Sides)
-        {
-            foreach (var piece in side.Monsters.Concat(side.Spells))
-            {
-                if (piece == null)
-                    continue;
-                piece.Attacked = false;
-                piece.SummonedThisTurn = false;
-                piece.SetThisTurn = false;
-                piece.PositionChanged = false;
-                piece.UsedTurn = false;
-            }
-
-            side.NormalSummoned = false;
-            side.PetsSafe = false;
-            foreach (var piece in side.Monsters)
-            {
-                if (piece is { Furious: > 0 })
-                    piece.Furious--;
-            }
-        }
-
-        Turn = 1 - Turn;
-        TurnNumber++;
-        Phase = DuelPhase.Main;
-        attackZone = -1;
-        Note(Sides[Turn].Name + " starts turn " + TurnNumber + ".");
-        BeginTurn();
-        return true;
-    }
-
-    public bool Choose(string choiceId)
-    {
-        if (Prompt == null)
-            return Fail("Nothing to choose.");
-        if (Prompt.Choices.All(choice => choice.Id != choiceId))
-            return Fail("That choice is not available.");
-
-        var prompt = Prompt;
-        Prompt = null;
-        if (choiceId == "pass")
-        {
-            if (pending?.Kind == PendingKind.Protect)
-            {
-                var doomed = Find(pending.Subject ?? -1);
-                var battle = pending.Target == 1;
-                pending = null;
-                if (doomed != null)
-                    Destroy(doomed, battle, forced: true);
-                return true;
-            }
-
-            Note(Sides[prompt.Seat].Name + " does not respond.");
-            Resume();
-            return true;
-        }
-
-        if (choiceId.StartsWith("atk:", StringComparison.Ordinal))
-        {
-            var uid = int.Parse(choiceId[4..]);
-            var target = Find(uid);
-            return ResolveAttack(target);
-        }
-
-        if (choiceId.StartsWith("respond:", StringComparison.Ordinal))
-        {
-            var uid = int.Parse(choiceId[8..]);
-            return ResolveResponse(prompt.Seat, uid);
-        }
-
-        if (choiceId.StartsWith("target:", StringComparison.Ordinal))
-        {
-            var uid = int.Parse(choiceId[7..]);
-            return ResolveTarget(uid);
-        }
-
-        if (choiceId.StartsWith("hand:", StringComparison.Ordinal))
-        {
-            var index = int.Parse(choiceId[5..]);
-            return ResolveHandCost(index);
-        }
-
-        return Fail("Unknown choice.");
-    }
+        DuelPhase.Untap => "Untap",
+        DuelPhase.Upkeep => "Upkeep",
+        DuelPhase.Draw => "Draw",
+        DuelPhase.Main => "Main",
+        DuelPhase.Attackers => "Assign attackers",
+        DuelPhase.AttackEffects => "Fast effects",
+        DuelPhase.Blockers => "Assign defenders",
+        DuelPhase.BlockEffects => "Fast effects",
+        DuelPhase.Damage => "Damage prevention",
+        DuelPhase.Discard => "Discard",
+        DuelPhase.End => "End of turn",
+        DuelPhase.Heal => "Heal creatures",
+        _ => "Game over",
+    };
 
     public bool CanAct(int seat)
     {
-        return Winner == null && Prompt == null && Turn == seat && Phase != DuelPhase.Ended;
+        return Winner == null && !DrawGame && Prompt == null && !declaring && Priority == seat
+            && Phase is not DuelPhase.Untap and not DuelPhase.Heal and not DuelPhase.Over;
     }
 
-    private void Load(int seat, DuelLoadout loadout)
+    public int PowerOf(DuelPiece piece)
     {
-        Sides[seat].Name = loadout.Name;
-        Sides[seat].Deck.AddRange(loadout.Main);
-        Sides[seat].Extra.AddRange(loadout.Extra);
+        var power = BasePower(piece) + piece.PowerUntilEnd;
+        if (HasFixer(piece.Controller) && piece.Card.Kind == DuelKind.Creature)
+            power += 1;
+        if (HasStandard(piece.Controller) && piece.Card.Kind == DuelKind.Creature)
+            power += 1;
+        if (piece.Card.Pet && HasOtherHeart(piece))
+            power += 1;
+        return Math.Max(0, power);
     }
 
-    private void BeginTurn()
+    public int ToughnessOf(DuelPiece piece)
     {
-        if (Winner != null)
-            return;
-
-        if (skipFirstDraw && Turn == 0 && TurnNumber == 1)
-            skipFirstDraw = false;
-        else if (!Draw(Turn, silent: false))
-            return;
-
-        foreach (var piece in Sides[Turn].Grave.Where(card => card.ReviveNextStandby).ToList())
-        {
-            var zone = FreeMonster(Turn);
-            if (zone < 0)
-                continue;
-            piece.ReviveNextStandby = false;
-            Sides[Turn].Grave.Remove(piece);
-            piece.FaceUp = true;
-            piece.Defense = false;
-            piece.SummonedThisTurn = true;
-            Sides[Turn].Monsters[zone] = piece;
-            Note(piece.Card.Title + " returns in the Standby Phase.");
-            AfterSummon(Turn, piece);
-            if (Prompt != null)
-                return;
-        }
+        var toughness = BaseToughness(piece) + piece.ToughUntilEnd;
+        if (HasFixer(piece.Controller) && piece.Card.Kind == DuelKind.Creature)
+            toughness += 1;
+        if (piece.Card.Pet && HasOtherHeart(piece))
+            toughness += 1;
+        return toughness;
     }
 
-    private bool Draw(int seat, bool silent)
+    private int BasePower(DuelPiece piece)
     {
-        if (Sides[seat].Deck.Count == 0)
-        {
-            Win(1 - seat, Sides[seat].Name + " cannot draw.");
-            return false;
-        }
+        return piece.Card.Key == "kiku" ? 2 + OtherSummons(piece) : piece.Card.Power;
+    }
 
-        var card = Sides[seat].Deck[0];
-        Sides[seat].Deck.RemoveAt(0);
-        Sides[seat].Hand.Add(card);
-        if (!silent)
-            Note(Sides[seat].Name + " draws.");
+    private int BaseToughness(DuelPiece piece)
+    {
+        return piece.Card.Key == "kiku" ? 2 + OtherSummons(piece) : piece.Card.Toughness;
+    }
+
+    private int OtherSummons(DuelPiece piece)
+    {
+        return Sides[piece.Controller].Field.Count(other => other.Card.Kind == DuelKind.Creature && other.Uid != piece.Uid);
+    }
+
+    public string ManaText(int seat)
+    {
+        var mana = Sides[seat].Mana;
+        return "D" + mana[0] + " I" + mana[1] + " A" + mana[2] + " P" + mana[3] + " K" + mana[4];
+    }
+
+    public bool PlayLand(int seat, int hand)
+    {
+        if (!CanAct(seat) || seat != Turn || Phase != DuelPhase.Main || Stack.Count > 0 || waiting != null)
+            return Fail("A land can be played only during your main phase, and not during an attack.");
+        var side = Sides[seat];
+        if (side.LandsPlayed >= 1)
+            return Fail("You already played a land this turn.");
+        if (!TakeHand(seat, hand, out var card) || card.Kind != DuelKind.Land)
+            return Fail("That is not a land in your hand.");
+        side.LandsPlayed++;
+        Enter(seat, card, sick: false);
+        Note(side.Name + " plays " + card.Title + ".");
+        Priority = seat;
+        passes = 0;
+        BuryDead();
         return true;
     }
 
-    private DuelPiece PlaceMonster(int seat, int zone, DuelCard card, bool faceUp, bool defense)
+    public bool TapLand(int seat, int uid)
     {
-        var piece = new DuelPiece
+        if (!CanAct(seat) && !(declaring && Priority == seat))
         {
-            Uid = nextUid++,
-            Card = card,
-            Owner = seat,
-            FaceUp = faceUp,
-            Defense = defense,
-            SummonedThisTurn = true,
-        };
-        Sides[seat].Monsters[zone] = piece;
-        return piece;
-    }
-
-    private void AfterSummon(int seat, DuelPiece summoned)
-    {
-        pending = new Pending { Kind = PendingKind.Summon, Seat = seat, Subject = summoned.Uid };
-        OfferSummonResponses(1 - seat);
-    }
-
-    private void OfferSummonResponses(int seat)
-    {
-        var choices = new List<DuelChoice>();
-        foreach (var trap in Sides[seat].Spells)
-        {
-            if (trap is { FaceUp: false, Card.Key: "the-shank" } && !trap.SetThisTurn)
-                choices.Add(new DuelChoice { Id = "respond:" + trap.Uid, Label = "Activate The Shank!" });
+            if (Winner != null || Prompt != null || Priority != seat || declaring)
+                return Fail("You cannot draw essence now.");
         }
 
-        foreach (var monster in Sides[seat].Monsters)
-        {
-            if (monster is { FaceUp: true, Card.Key: "shia-unleashed" } && !monster.UsedTurn)
-                choices.Add(new DuelChoice { Id = "respond:" + monster.Uid, Label = "Unleashed: -500 ATK" });
-        }
-
-        if (choices.Count == 0)
-        {
-            Resume();
-            return;
-        }
-
-        choices.Add(new DuelChoice { Id = "pass", Label = "Pass" });
-        Prompt = new DuelPrompt
-        {
-            Seat = seat,
-            Text = "A monster was summoned.",
-            Choices = choices,
-        };
-    }
-
-    private bool BeginSpell(int seat, DuelCard card, int index, bool fromHand)
-    {
-        if (Winner != null)
-            return Fail("The duel is over.");
-        if (card.Spell == DuelSpell.Quick)
-        {
-            if (Prompt != null && Prompt.Seat != seat)
-                return Fail("Wait for the current choice.");
-        }
-        else if (!CanAct(seat) && !(Prompt == null && Turn == seat))
-        {
-            return Fail("Activate that on your turn.");
-        }
-
-        if (card.Key == "i-told-you-so")
-            return Fail("I Told you so answers a monster effect.");
-        if (card.Key == "hurty-fangy" && Sides[seat].Life <= 800)
-            return Fail("Not enough LP.");
-        if (card.Key == "contingency-plan" && !Sides[seat].Grave.Any(piece => piece.Card.Shia))
-            return Fail("No Shia monster is in the Graveyard.");
-        if (card.Key == "benevolent-micromanagement" && !Living(seat).Any(piece => piece.Card.Shia && piece.FaceUp))
-            return Fail("No Shia monster is on the field.");
-
-        pending = new Pending
-        {
-            Kind = PendingKind.Spell,
-            Seat = seat,
-            Card = card,
-            HandIndex = fromHand ? index : -1,
-            Zone = fromHand ? -1 : index,
-        };
-        Note(Sides[seat].Name + " activates " + card.Title + ".");
-        OfferEffectResponses(1 - seat, monsterEffect: false, targeted: card.Key is "hurty-fangy" or "finger-snap");
-        return true;
-    }
-
-    private bool BeginTrap(int seat, DuelPiece trap, int zone)
-    {
-        if (trap.SetThisTurn)
-            return Fail("That Trap was set this turn.");
-        if (trap.Card.Key == "the-shank")
-            return Fail("The Shank! answers a summon.");
-        if (trap.Card.Key != "mistress-time")
-            return Fail("That Trap has no open activation.");
-        if (Turn != seat || !CanAct(seat) || Phase != DuelPhase.Main)
-            return Fail("Mistress time is activated on your turn.");
-
-        trap.FaceUp = true;
-        Note(Sides[seat].Name + " activates Mistress time.");
-        return true;
-    }
-
-    private bool BeginMonsterEffect(DuelPiece piece)
-    {
-        if (piece.UsedTurn)
-            return Fail("That effect was already used this turn.");
-        if (piece.Card.Key == "trashy-pet")
-        {
-            var targets = Living(1 - Turn).Where(target => target.FaceUp).ToList();
-            if (targets.Count == 0)
-                return Fail("No face-up monster to weaken.");
-            pending = new Pending { Kind = PendingKind.Monster, Seat = Turn, Subject = piece.Uid, Card = piece.Card };
-            Prompt = new DuelPrompt
-            {
-                Seat = Turn,
-                Text = "Trashy Pet chooses a monster.",
-                Choices = targets.Select(target => new DuelChoice { Id = "target:" + target.Uid, Label = target.Card.Title }).ToList(),
-            };
-            return true;
-        }
-
-        if (piece.Card.Key == "the-heart")
-        {
-            if (piece.UsedDuel)
-                return Fail("The Heart already called the pets back.");
-            pending = new Pending { Kind = PendingKind.Monster, Seat = Turn, Subject = piece.Uid, Card = piece.Card };
-            Note(Sides[Turn].Name + " activates The Heart.");
-            OfferEffectResponses(1 - Turn, monsterEffect: true, targeted: false);
-            return true;
-        }
-
-        if (piece.Card.Key == "shia-unleashed")
-        {
-            var spells = Sides[Turn].Grave.Where(card => card.Card.Petcord && card.Card.Kind != DuelKind.Monster).ToList();
-            if (spells.Count == 0)
-                return Fail("No Shia Spell or Trap is in the Graveyard.");
-            pending = new Pending { Kind = PendingKind.Monster, Seat = Turn, Subject = piece.Uid, Card = piece.Card };
-            Prompt = new DuelPrompt
-            {
-                Seat = Turn,
-                Text = "Unleashed copies a card from the Graveyard.",
-                Choices = spells.Select(card => new DuelChoice { Id = "target:" + card.Uid, Label = card.Card.Title }).ToList(),
-            };
-            return true;
-        }
-
-        if (piece.Card.Key == "blonde")
-            return Fail("Blonde answers a targeting effect.");
-
-        return Fail("That monster has no Main Phase effect.");
-    }
-
-    private void OfferEffectResponses(int seat, bool monsterEffect, bool targeted)
-    {
-        var choices = new List<DuelChoice>();
-        if (monsterEffect)
-        {
-            for (var i = 0; i < Sides[seat].Hand.Count; i++)
-            {
-                if (Sides[seat].Hand[i].Key == "i-told-you-so" && Living(seat).Any(piece => piece.Card.Shia && piece.FaceUp))
-                    choices.Add(new DuelChoice { Id = "respond:" + (1000 + i), Label = "I Told you so" });
-            }
-        }
-
-        if (targeted)
-        {
-            foreach (var monster in Sides[seat].Monsters)
-            {
-                if (monster is { FaceUp: true, Card.Key: "blonde" } && !monster.UsedTurn)
-                    choices.Add(new DuelChoice { Id = "respond:" + monster.Uid, Label = "Blonde negates" });
-            }
-        }
-
-        if (choices.Count == 0)
-        {
-            Resume();
-            return;
-        }
-
-        choices.Add(new DuelChoice { Id = "pass", Label = "Pass" });
-        Prompt = new DuelPrompt
-        {
-            Seat = seat,
-            Text = monsterEffect ? "A monster effect was activated." : "A card was activated.",
-            Choices = choices,
-        };
-    }
-
-    private bool ResolveResponse(int seat, int uid)
-    {
-        if (uid >= 1000)
-        {
-            var index = uid - 1000;
-            if (index < 0 || index >= Sides[seat].Hand.Count || Sides[seat].Hand[index].Key != "i-told-you-so")
-                return Fail("That response is gone.");
-            Sides[seat].Hand.RemoveAt(index);
-            Note(Sides[seat].Name + " activates I Told you so.");
-            if (pending != null)
-                pending.Negated = true;
-            Draw(seat, silent: false);
-            Resume();
-            return true;
-        }
-
+        if (Winner != null || Prompt != null || Priority != seat)
+            return Fail("You cannot draw essence now.");
         var piece = Find(uid);
-        if (piece == null)
-            return Fail("That response is gone.");
-
-        if (piece.Card.Key == "the-shank")
-        {
-            piece.FaceUp = true;
-            var summoned = pending?.Subject != null ? Find(pending.Subject.Value) : null;
-            Note(Sides[seat].Name + " springs The Shank!.");
-            if (summoned != null)
-                Destroy(summoned, battle: false);
-            if (Living(seat).Any(monster => monster.Card.Shia && monster.FaceUp))
-            {
-                var buff = Living(seat).First(monster => monster.Card.Shia && monster.FaceUp);
-                buff.AttackMod += 300;
-            }
-
-            SendSpell(piece);
-            pending = null;
-            return true;
-        }
-
-        if (piece.Card.Key == "shia-unleashed")
-        {
-            var summoned = pending?.Subject != null ? Find(pending.Subject.Value) : null;
-            if (summoned != null)
-            {
-                summoned.AttackMod -= 500;
-                Note("Shia, Unleashed cuts " + summoned.Card.Title + " by 500 ATK.");
-            }
-
-            piece.UsedTurn = true;
-            pending = null;
-            return true;
-        }
-
-        if (piece.Card.Key == "blonde")
-        {
-            piece.UsedTurn = true;
-            if (pending != null)
-                pending.Negated = true;
-            Note("Blonde negates the effect.");
-            var recover = Sides[seat].Grave.FirstOrDefault(card => card.Card.Petcord && card.Card.Kind != DuelKind.Monster);
-            if (recover != null)
-            {
-                Sides[seat].Grave.Remove(recover);
-                Sides[seat].Hand.Add(recover.Card);
-                Note("Blonde adds " + recover.Card.Title + " to the hand.");
-            }
-
-            Resume();
-            return true;
-        }
-
-        return Fail("That response failed.");
-    }
-
-    private bool ResolveTarget(int uid)
-    {
-        if (pending == null)
-            return Fail("Nothing is waiting on a target.");
-        var target = Find(uid);
-        if (target == null)
-            return Fail("That target is gone.");
-
-        if (pending.Card?.Key == "trashy-pet")
-        {
-            var pet = Find(pending.Subject ?? -1);
-            if (pet != null)
-                pet.UsedTurn = true;
-            pending.Target = uid;
-            Note("Trashy Pet marks " + target.Card.Title + ".");
-            OfferEffectResponses(1 - pending.Seat, monsterEffect: true, targeted: true);
-            return true;
-        }
-
-        if (pending.Card?.Key == "benevolent-micromanagement")
-        {
-            target.AttackMod += 500;
-            target.DefenseMod += 500;
-            var fixer = FindSpell(pending.Seat, pending.Zone);
-            if (fixer != null)
-                fixer.UsedTurn = true;
-            Note("The Fixer gives " + target.Card.Title + " 500 ATK and DEF.");
-            pending = null;
-            return true;
-        }
-
-        if (pending.Card?.Key == "contingency-plan")
-        {
-            SpecialFromGrave(pending.Seat, target);
-            if (Living(pending.Seat).Any(piece => piece.Card.Fusion))
-            {
-                var trap = Sides[pending.Seat].Grave.FirstOrDefault(card => card.Card.Key == "the-shank");
-                if (trap != null)
-                {
-                    Sides[pending.Seat].Grave.Remove(trap);
-                    Sides[pending.Seat].Hand.Add(trap.Card);
-                    Note("Contingency Plan adds The Shank! to the hand.");
-                }
-            }
-
-            pending = null;
-            return true;
-        }
-
-        if (pending.Card?.Key == "shia-unleashed")
-        {
-            var unleashed = Find(pending.Subject ?? -1);
-            if (unleashed != null)
-                unleashed.UsedTurn = true;
-            Sides[pending.Seat].Grave.Remove(target);
-            Note("Shia, Unleashed activates " + target.Card.Title + " from the Graveyard.");
-            return BeginSpell(pending.Seat, target.Card, -1, fromHand: true);
-        }
-
-        return Fail("That target does not fit.");
-    }
-
-    private bool ResolveHandCost(int index)
-    {
-        if (pending?.Kind != PendingKind.Protect || index < 0 || index >= Sides[pending.Seat].Hand.Count)
-            return Fail("Choose a card in your hand.");
-        var card = Sides[pending.Seat].Hand[index];
-        Sides[pending.Seat].Hand.RemoveAt(index);
-        Sides[pending.Seat].Grave.Add(new DuelPiece { Uid = nextUid++, Card = card, Owner = pending.Seat, FaceUp = true });
-        Note(Sides[pending.Seat].Name + " sends " + card.Title + " to the Graveyard instead.");
-        pending = null;
+        if (piece == null || piece.Controller != seat || piece.Card.Kind != DuelKind.Land || piece.Tapped || piece.Card.LandColor == null)
+            return Fail("That land cannot be tapped for essence.");
+        piece.Tapped = true;
+        Sides[seat].Mana[(int)piece.Card.LandColor.Value]++;
+        Note(Sides[seat].Name + " taps " + piece.Card.Title + ".");
+        passes = 0;
         return true;
     }
 
-    private bool ResolveAttack(DuelPiece? target)
+    public bool Cast(int seat, int hand, bool alt = false)
     {
-        var attacker = Sides[Turn].Monsters[attackZone];
-        if (attacker == null)
-            return Fail("The attacker is gone.");
-        attacker.Attacked = true;
-        attackZone = -1;
+        if (Prompt != null || Winner != null || Priority != seat || declaring)
+            return Fail("You cannot cast now.");
+        if (hand < 0 || hand >= Sides[seat].Hand.Count)
+            return Fail("That card is not in your hand.");
+        var card = Sides[seat].Hand[hand];
+        if (card.Kind == DuelKind.Land)
+            return PlayLand(seat, hand);
+        if (!CanCastTiming(seat, card))
+            return Fail(card.Title + " cannot be cast now.");
+        if (card.Key == "i-told-you-so" && waiting == null && Stack.Count == 0)
+            return Fail("I Told you so needs a spell to interrupt.");
+        if (alt && card.Key is not "shia-unleashed" and not "kiku-ascendant")
+            return Fail("That card has no alternate cost.");
+        if (alt && card.Key == "shia-unleashed" && !CanAltUnleashed(seat))
+            return Fail("You need Blonde and Trashy Pet in play.");
+        if (alt && card.Key == "kiku-ascendant" && !CanAltAscendant(seat))
+            return Fail("You need Kiku in play.");
+        if (!alt && !CanPay(seat, card.Cost))
+            return Fail("You cannot pay " + card.Cost.Text() + ".");
 
-        if (target != null && target.Card.Pet && NuriReady(1 - Turn))
+        pending = "cast";
+        pendingCard = card;
+        pendingHand = hand;
+        pendingAlt = alt;
+        if (NeedsTarget(card))
         {
-            TriggerNuri(1 - Turn);
-            if (Sides[1 - Turn].PetsSafe)
-            {
-                Note("Nuri's Furry stops the attack on her pets.");
-                Hurt(Turn, 400 + 200 * Living(1 - Turn).Count(piece => piece.Card.Pet));
-                return true;
-            }
-        }
-
-        if (target == null)
-        {
-            Note(attacker.Card.Title + " attacks directly.");
-            Hurt(1 - Turn, AttackOf(attacker));
+            var choices = TargetsFor(seat, card);
+            if (choices.Count == 0)
+                return Fail(card.Title + " has no legal target.");
+            Prompt = new DuelPrompt { Seat = seat, Text = "Choose a target for " + card.Title + ".", Choices = choices };
             return true;
         }
 
-        if (!target.FaceUp)
-        {
-            target.FaceUp = true;
-            target.Defense = true;
-        }
-
-        Note(attacker.Card.Title + " attacks " + target.Card.Title + ".");
-        if (target.Defense)
-        {
-            var attack = AttackOf(attacker);
-            var defense = DefenseOf(target);
-            if (attack > defense)
-                Destroy(target, battle: true, attacker);
-            else if (attack < defense)
-                Hurt(Turn, defense - attack);
-        }
-        else
-        {
-            var attack = AttackOf(attacker);
-            var other = AttackOf(target);
-            if (attack > other)
-            {
-                Hurt(1 - Turn, attack - other);
-                Destroy(target, battle: true, attacker);
-            }
-            else if (attack < other)
-            {
-                Hurt(Turn, other - attack);
-                Destroy(attacker, battle: true, target);
-            }
-            else
-            {
-                Destroy(attacker, battle: true, target);
-                Destroy(target, battle: true, attacker);
-            }
-        }
-
-        return true;
+        return FinishCast(seat, -1, -1);
     }
 
-    private void Resume()
+    public bool BeginAttack(int seat)
     {
-        if (pending == null || Winner != null)
-        {
-            pending = null;
-            return;
-        }
-
-        if (pending.Negated)
-        {
-            Note((pending.Card?.Title ?? "The effect") + " is negated.");
-            if (pending.Kind == PendingKind.Spell)
-                FinishSpellCard(pending, resolved: false);
-            pending = null;
-            return;
-        }
-
-        if (pending.Kind == PendingKind.Summon)
-        {
-            pending = null;
-            return;
-        }
-
-        if (pending.Kind == PendingKind.Spell)
-        {
-            ResolveSpell(pending);
-            return;
-        }
-
-        if (pending.Kind == PendingKind.Monster)
-        {
-            ResolveMonster(pending);
-            return;
-        }
-
-        pending = null;
-    }
-
-    private void ResolveSpell(Pending action)
-    {
-        var seat = action.Seat;
-        var card = action.Card!;
-        if (card.Key == "hurty-fangy")
-        {
-            Sides[seat].Life -= 800;
-            Note(Sides[seat].Name + " pays 800 LP.");
-            Hurt(1 - seat, 1600);
-        }
-        else if (card.Key == "finger-snap")
-        {
-            StealPets(seat);
-        }
-        else if (card.Key == "behave")
-        {
-            foreach (var piece in Living(seat))
-            {
-                if (piece.AttackMod < 0)
-                    piece.AttackMod = 0;
-                if (piece.DefenseMod < 0)
-                    piece.DefenseMod = 0;
-            }
-
-            Note("Behave clears the bad moods.");
-        }
-        else if (card.Key == "benevolent-micromanagement")
-        {
-            if (action.HandIndex >= 0 && action.HandIndex < Sides[seat].Hand.Count)
-                Sides[seat].Hand.RemoveAt(action.HandIndex);
-            var zone = PlaceSpell(seat, card, action);
-            var targets = Living(seat).Where(piece => piece.Card.Shia && piece.FaceUp).ToList();
-            pending = new Pending { Kind = PendingKind.Spell, Seat = seat, Card = card, Zone = zone };
-            Prompt = new DuelPrompt
-            {
-                Seat = seat,
-                Text = "The Fixer chooses a Shia monster.",
-                Choices = targets.Select(target => new DuelChoice { Id = "target:" + target.Uid, Label = target.Card.Title }).ToList(),
-            };
-            return;
-        }
-        else if (card.Key == "contingency-plan")
-        {
-            var targets = Sides[seat].Grave.Where(piece => piece.Card.Shia).ToList();
-            FinishSpellCard(action, resolved: true);
-            pending = new Pending { Kind = PendingKind.Spell, Seat = seat, Card = card };
-            Prompt = new DuelPrompt
-            {
-                Seat = seat,
-                Text = "Contingency Plan chooses a Shia monster.",
-                Choices = targets.Select(target => new DuelChoice { Id = "target:" + target.Uid, Label = target.Card.Title }).ToList(),
-            };
-            return;
-        }
-        else
-        {
-            Note(card.Title + " resolves with no extra effect.");
-        }
-
-        FinishSpellCard(action, resolved: true);
-        pending = null;
+        if (!CanAct(seat) || seat != Turn || Phase != DuelPhase.Main || Stack.Count > 0)
+            return Fail("You may announce an attack only during your main phase.");
+        if (Sides[seat].Attacked)
+            return Fail("You cannot attack more than once per turn.");
+        EmptyMana();
         CheckLife();
+        if (Winner != null || DrawGame)
+            return true;
+        Sides[seat].Attacked = true;
+        Phase = DuelPhase.Attackers;
+        declaring = true;
+        Priority = seat;
+        passes = 0;
+        Note(Sides[seat].Name + " announces an attack.");
+        return true;
     }
 
-    private void ResolveMonster(Pending action)
+    public bool DeclareAttack(int seat, int uid)
     {
-        var piece = Find(action.Subject ?? -1);
-        if (piece == null)
+        if (Phase != DuelPhase.Attackers || seat != Turn || Prompt != null || !declaring)
+            return Fail("Attackers are chosen right after the attack is announced.");
+        var piece = Find(uid);
+        if (piece == null || piece.Controller != seat || piece.Card.Kind != DuelKind.Creature)
+            return Fail("That Summon cannot attack.");
+        if (piece.Attacking)
         {
-            pending = null;
-            return;
+            piece.Attacking = false;
+            piece.Tapped = false;
+            return true;
         }
 
-        if (piece.Card.Key == "trashy-pet")
+        if (piece.Tapped || piece.Sick)
+            return Fail(piece.Card.Title + " cannot attack.");
+        if (OpponentHas(1 - seat, "mistress-time"))
+            return Fail("Mistress time: those Summons can't attack.");
+        piece.Attacking = true;
+        piece.Tapped = true;
+        if (piece.Card.Key == "grouchy-pet" && !piece.AttackBonusUsed)
         {
-            var target = Find(action.Target ?? -1);
-            if (target != null)
-            {
-                target.AttackMod -= 300;
-                Note(target.Card.Title + " loses 300 ATK.");
-            }
-        }
-        else if (piece.Card.Key == "the-heart")
-        {
-            piece.UsedDuel = true;
-            foreach (var pet in Sides[piece.Owner].Grave.Where(card => card.Card.Pet).ToList())
-            {
-                var zone = FreeMonster(piece.Owner);
-                if (zone < 0)
-                    break;
-                Sides[piece.Owner].Grave.Remove(pet);
-                pet.FaceUp = true;
-                pet.Defense = true;
-                pet.DefenseMod = 100 - pet.Card.Defense;
-                pet.SummonedThisTurn = true;
-                Sides[piece.Owner].Monsters[zone] = pet;
-                Note(pet.Card.Title + " returns with 100 DEF.");
-            }
+            piece.AttackBonusUsed = true;
+            piece.PowerUntilEnd += 1;
         }
 
-        piece.UsedTurn = true;
-        pending = null;
+        Note(Sides[seat].Name + " attacks with " + piece.Card.Title + ".");
+        return true;
     }
 
-    private void FinishSpellCard(Pending action, bool resolved)
+    public bool DeclareBlock(int seat, int blockerUid, int attackerUid)
     {
-        var seat = action.Seat;
-        var card = action.Card!;
-        if (action.HandIndex >= 0 && action.HandIndex < Sides[seat].Hand.Count && Sides[seat].Hand[action.HandIndex] == card)
-            Sides[seat].Hand.RemoveAt(action.HandIndex);
-        else if (action.Zone >= 0)
-            Sides[seat].Spells[action.Zone] = null;
+        if (Phase != DuelPhase.Blockers || seat == Turn || Prompt != null || !declaring)
+            return Fail("Defenders are assigned by the defending player.");
+        var blocker = Find(blockerUid);
+        var attacker = Find(attackerUid);
+        if (blocker == null || blocker.Controller != seat || blocker.Card.Kind != DuelKind.Creature || blocker.Tapped)
+            return Fail("That Summon cannot defend.");
+        if (attacker == null || !attacker.Attacking || attacker.Controller == seat)
+            return Fail("That Summon is not attacking.");
+        if (blocker.Blocking >= 0 && blocker.Blocking != attackerUid)
+            return Fail("One Summon cannot block two attackers.");
+        if (blocker.Blocking == attackerUid)
+        {
+            blocker.Blocking = -1;
+            if (!Sides[1 - seat].Field.Any(piece => piece.Blocking == attackerUid))
+                attacker.WasBlocked = false;
+            return true;
+        }
 
-        if (card.Spell == DuelSpell.Continuous && resolved)
-            PlaceSpell(seat, card, action);
-        else
-            Sides[seat].Grave.Add(new DuelPiece { Uid = nextUid++, Card = card, Owner = seat, FaceUp = true });
+        blocker.Blocking = attackerUid;
+        attacker.WasBlocked = true;
+        Note(blocker.Card.Title + " blocks " + attacker.Card.Title + ".");
+        return true;
     }
 
-    private int PlaceSpell(int seat, DuelCard card, Pending action)
+    public bool Pass(int seat)
     {
-        if (action.Zone >= 0 && Sides[seat].Spells[action.Zone] == null)
+        if (Winner != null || DrawGame)
+            return Fail("The game is over.");
+        if (Prompt != null)
+            return Fail("Answer the prompt first.");
+        if (declaring && Phase == DuelPhase.Attackers && seat == Turn)
+            return ConfirmAttackers(seat);
+        if (declaring && Phase == DuelPhase.Blockers && seat != Turn)
+            return ConfirmBlockers(seat);
+        if (Priority != seat)
+            return Fail("Your opponent has the chance to act.");
+
+        passes++;
+        Note(Sides[seat].Name + " passes.");
+        if (passes < 2)
         {
-            Sides[seat].Spells[action.Zone] = new DuelPiece { Uid = nextUid++, Card = card, Owner = seat, FaceUp = true };
-            return action.Zone;
+            Priority = 1 - seat;
+            return true;
         }
 
-        var zone = FreeSpell(seat);
-        if (zone < 0)
+        passes = 0;
+        if (waiting != null)
         {
-            Sides[seat].Grave.Add(new DuelPiece { Uid = nextUid++, Card = card, Owner = seat, FaceUp = true });
-            return -1;
+            var spell = waiting;
+            waiting = null;
+            if (!spell.Countered)
+                Settle(spell);
+            BuryDead();
+            if (Winner == null && !DrawGame)
+                GivePriority(Turn);
+            return true;
         }
 
-        Sides[seat].Spells[zone] = new DuelPiece { Uid = nextUid++, Card = card, Owner = seat, FaceUp = true };
-        return zone;
+        if (Stack.Count > 0)
+        {
+            ResolveChain();
+            BuryDead();
+            if (Winner == null && !DrawGame)
+                GivePriority(Turn);
+            return true;
+        }
+
+        AdvancePhase();
+        return true;
     }
 
-    private void StealPets(int seat)
+    public bool Choose(int seat, string choice)
     {
-        var foe = 1 - seat;
-        for (var zone = 0; zone < 5; zone++)
+        if (Prompt == null || Prompt.Seat != seat)
+            return Fail("There is nothing to choose.");
+        if (Prompt.Choices.All(item => item.Id != choice))
+            return Fail("That choice is not available.");
+
+        if (choice.StartsWith("target:", StringComparison.Ordinal) && int.TryParse(choice["target:".Length..], out var uid))
         {
-            var piece = Sides[foe].Monsters[zone];
-            if (piece == null || !piece.Card.Pet)
-                continue;
-            var open = FreeMonster(seat);
-            if (open < 0)
-                break;
-            Sides[foe].Monsters[zone] = null;
-            piece.Owner = seat;
-            Sides[seat].Monsters[open] = piece;
-            Note(Sides[seat].Name + " takes " + piece.Card.Title + ".");
+            Prompt = null;
+            if (pending == "apprentice")
+                return FinishApprentice(seat, uid);
+            return FinishCast(seat, uid, -1);
         }
+
+        if (choice.StartsWith("grave:", StringComparison.Ordinal) && int.TryParse(choice["grave:".Length..], out var grave))
+        {
+            Prompt = null;
+            return FinishCast(seat, -1, grave);
+        }
+
+        if (choice is "life" or "nolife")
+        {
+            Prompt = null;
+            return FinishCast(seat, pendingTarget, -1, paidLife: choice == "life");
+        }
+
+        if (choice.StartsWith("discard:", StringComparison.Ordinal) && int.TryParse(choice["discard:".Length..], out var discard))
+            return Discard(seat, discard);
+
+        return Fail("That choice does nothing.");
     }
 
-    private void SpecialFromGrave(int seat, DuelPiece piece)
+    public bool CanPlayLand(int seat, int hand)
     {
-        var zone = FreeMonster(seat);
-        if (zone < 0)
-        {
-            Note("No zone is free for the Special Summon.");
-            return;
-        }
-
-        Sides[seat].Grave.Remove(piece);
-        piece.FaceUp = true;
-        piece.Defense = false;
-        piece.SummonedThisTurn = true;
-        piece.Owner = seat;
-        Sides[seat].Monsters[zone] = piece;
-        Note(piece.Card.Title + " is Special Summoned.");
-        AfterSummon(seat, piece);
+        return CanAct(seat) && seat == Turn && Phase == DuelPhase.Main && Stack.Count == 0 && waiting == null
+            && Sides[seat].LandsPlayed < 1 && hand >= 0 && hand < Sides[seat].Hand.Count && Sides[seat].Hand[hand].Kind == DuelKind.Land;
     }
 
-    private void Destroy(DuelPiece piece, bool battle, DuelPiece? killer = null, bool forced = false)
+    public bool CanCastNow(int seat, int hand)
     {
-        if (Protected(piece, battle))
+        if (Prompt != null || Winner != null || Priority != seat || declaring || hand < 0 || hand >= Sides[seat].Hand.Count)
+            return false;
+        var card = Sides[seat].Hand[hand];
+        if (card.Kind == DuelKind.Land)
+            return CanPlayLand(seat, hand);
+        if (card.Key == "i-told-you-so" && waiting == null && Stack.Count == 0)
+            return false;
+        return CanCastTiming(seat, card) && CanPay(seat, card.Cost) && (!NeedsTarget(card) || TargetsFor(seat, card).Count > 0);
+    }
+
+    public bool ActivateHeart(int seat, int uid)
+    {
+        if (!CanAct(seat) || seat != Turn || Phase != DuelPhase.Main || Stack.Count > 0 || waiting != null)
+            return Fail("The Heart can be used only during your main phase.");
+        var piece = Find(uid);
+        if (piece == null || piece.Controller != seat || piece.Card.Key != "the-heart" || piece.HeartUsed)
+            return Fail("The Heart cannot be used.");
+        piece.HeartUsed = true;
+        var side = Sides[seat];
+        var pets = side.Grave.Where(card => card.Pet).ToList();
+        foreach (var card in pets)
         {
-            Note(piece.Card.Title + " stays on the field.");
-            return;
+            side.Grave.Remove(card);
+            side.Hand.Add(card);
         }
 
-        var unleashed = Living(piece.Owner).FirstOrDefault(card => card.Card.Key == "shia-unleashed" && card.Uid != piece.Uid);
-        if (!forced && unleashed != null && Sides[piece.Owner].Hand.Count > 0 && piece.Card.Petcord)
+        Note(side.Name + " returns " + pets.Count + " Pet cards with The Heart.");
+        Priority = 1 - seat;
+        passes = 0;
+        return true;
+    }
+
+    private bool FinishCast(int seat, int targetUid, int graveIndex, bool paidLife = false)
+    {
+        if (pending != "cast" || pendingCard == null)
+            return Fail("There is no spell waiting.");
+        var card = pendingCard;
+        var hand = pendingHand;
+        var alt = pendingAlt;
+        if (card.Key == "hurty-fangy" && Prompt == null && !paidLife && targetUid >= 0)
         {
-            pending = new Pending { Kind = PendingKind.Protect, Seat = piece.Owner, Subject = piece.Uid };
+            pendingTarget = targetUid;
             Prompt = new DuelPrompt
             {
-                Seat = piece.Owner,
-                Text = "Send 1 card to the Graveyard to protect " + piece.Card.Title + "?",
+                Seat = seat,
+                Text = "Pay 2 life so Hurty Fangy deals 4?",
                 Choices =
                 [
-                    .. Sides[piece.Owner].Hand.Select((card, index) => new DuelChoice { Id = "hand:" + index, Label = card.Title }),
-                    new DuelChoice { Id = "pass", Label = "Let it be destroyed" },
+                    new DuelChoice { Id = "life", Label = "Pay 2 life" },
+                    new DuelChoice { Id = "nolife", Label = "Deal 3" },
                 ],
             };
-            pending.Target = battle ? 1 : 0;
-            pending.Subject = piece.Uid;
+            return true;
+        }
+
+        if (hand < 0 || hand >= Sides[seat].Hand.Count || !ReferenceEquals(Sides[seat].Hand[hand], card))
+            return Fail("That spell left your hand.");
+        if (paidLife)
+        {
+            if (Sides[seat].Life <= 2)
+                return Fail("You cannot pay 2 life.");
+            Sides[seat].Life -= 2;
+        }
+
+        if (alt && card.Key == "kiku-ascendant")
+            SacrificeOne(seat, "Kiku");
+        else if (alt)
+            SacrificeNamed(seat, "Blonde", "Trashy Pet");
+        else if (!Pay(seat, card.Cost))
+            return Fail("You cannot pay for " + card.Title + ".");
+
+        Sides[seat].Hand.RemoveAt(hand);
+        var item = new StackItem
+        {
+            Seat = seat,
+            Card = card,
+            TargetUid = targetUid,
+            GraveIndex = graveIndex,
+            PaidLife = paidLife,
+            AltCost = alt,
+        };
+        Note(Sides[seat].Name + " casts " + card.Title + ".");
+        pending = "";
+        pendingCard = null;
+
+        if (card.Kind == DuelKind.Interrupt)
+        {
+            ResolveInterrupt(item);
+            AfterSpell(seat);
+            return true;
+        }
+
+        waiting = item;
+        TryBlonde(1 - seat, item);
+        AfterSpell(seat);
+        return true;
+    }
+
+    private void AfterSpell(int seat)
+    {
+        passes = 0;
+        Priority = 1 - seat;
+        BuryDead();
+    }
+
+    private void ResolveInterrupt(StackItem item)
+    {
+        if (item.Card.Key == "i-told-you-so")
+            ResolveCounter(item);
+        else
+            Sides[item.Seat].Grave.Add(item.Card);
+    }
+
+    private void TryBlonde(int seat, StackItem spell)
+    {
+        if (spell.Card.Key == "mistress-privilege" || spell.TargetUid < 0)
+            return;
+        var blonde = Sides[seat].Field.FirstOrDefault(piece => piece.Card.Key == "blonde" && !piece.BlondeUsed);
+        var target = Find(spell.TargetUid);
+        if (blonde == null || target == null || target.Controller != seat)
+            return;
+        blonde.BlondeUsed = true;
+        spell.Countered = true;
+        Note("Blonde counters " + spell.Card.Title + ".");
+    }
+
+    private void Settle(StackItem item)
+    {
+        if (item.Card.Fast)
+        {
+            Stack.Add(item);
+            Note(item.Card.Title + " waits to take effect.");
             return;
         }
 
-        var fixer = Sides[piece.Owner].Spells.FirstOrDefault(card => card is { FaceUp: true, Card.Key: "benevolent-micromanagement" });
-        if (!forced && fixer != null && piece.Card.Shia)
+        ResolveItem(item);
+    }
+
+    private void ResolveChain()
+    {
+        while (Stack.Count > 0)
         {
-            SendSpell(fixer);
-            Note("The Fixer is sent to the Graveyard instead.");
-            return;
+            var item = Stack[^1];
+            Stack.RemoveAt(Stack.Count - 1);
+            if (!item.Countered)
+                ResolveItem(item);
+            else
+                Sides[item.Seat].Grave.Add(item.Card);
+        }
+    }
+
+    private void ResolveItem(StackItem item)
+    {
+        Note(item.Card.Title + " takes effect.");
+        switch (item.Card.Key)
+        {
+            case "the-shank":
+                ResolveShank(item);
+                break;
+            case "hurty-fangy":
+                Sides[1 - item.Seat].Life -= item.PaidLife ? 4 : 3;
+                Sides[item.Seat].Grave.Add(item.Card);
+                Note("Hurty Fangy deals " + (item.PaidLife ? 4 : 3) + " damage.");
+                break;
+            case "mock-spark":
+            case "mock-jab":
+                var mockDamage = item.Card.Key == "mock-spark" ? 2 : 1;
+                Sides[1 - item.Seat].Life -= mockDamage;
+                Sides[item.Seat].Grave.Add(item.Card);
+                Note(item.Card.Title + " deals " + mockDamage + " damage.");
+                break;
+            case "finger-snap":
+                ResolveSnap(item);
+                break;
+            case "behave":
+                foreach (var piece in Sides[item.Seat].Field.Where(piece => piece.Card.Pet))
+                {
+                    piece.PreventUntilEnd = true;
+                    piece.UntargetableUntilEnd = true;
+                }
+
+                Sides[item.Seat].Grave.Add(item.Card);
+                break;
+            case "contingency-plan":
+                ResolveContingency(item);
+                break;
+            case "shia-unleashed":
+                Enter(item.Seat, item.Card, sick: true);
+                FreeCastFromGrave(item.Seat);
+                break;
+            case "apprentice":
+                Enter(item.Seat, item.Card, sick: true);
+                BeginApprentice(item.Seat);
+                break;
+            case "kiku-ascendant":
+                Enter(item.Seat, item.Card, sick: true);
+                foreach (var piece in Sides[item.Seat].Field.Where(piece => piece.Card.Kind == DuelKind.Creature))
+                {
+                    piece.PowerUntilEnd += 1;
+                    piece.ToughUntilEnd += 1;
+                }
+
+                Note("Kiku, Ascendant improves each Summon you control.");
+                break;
+            case "first-step":
+                ResolvePump(item, 0, 2);
+                break;
+            case "earn-it":
+                ResolveEarn(item);
+                break;
+            case "outgrow":
+                ResolveOutgrow(item);
+                break;
+            default:
+                if (item.Card.Permanent)
+                    Enter(item.Seat, item.Card, sick: item.Card.Kind == DuelKind.Creature);
+                else
+                    Sides[item.Seat].Grave.Add(item.Card);
+                break;
+        }
+    }
+
+    private void ResolveCounter(StackItem item)
+    {
+        var side = Sides[item.Seat];
+        var controls = side.Field.Any(piece => piece.Card.Key is "blonde" or "trashy-pet" or "shia-unleashed");
+        var target = waiting ?? (Stack.Count > 0 ? Stack[^1] : null);
+        if (controls && target != null && target.Card.Key != "mistress-privilege")
+        {
+            target.Countered = true;
+            if (waiting == target)
+            {
+                Sides[target.Seat].Grave.Add(target.Card);
+                waiting = null;
+            }
+
+            DrawOne(item.Seat);
+            Note("I Told you so counters " + target.Card.Title + ".");
+        }
+        else
+            Note("I Told you so does nothing.");
+        side.Grave.Add(item.Card);
+    }
+
+    private void ResolveShank(StackItem item)
+    {
+        var target = Find(item.TargetUid);
+        if (target != null && target.EnteredThisTurn && target.Card.Kind == DuelKind.Creature && !target.UntargetableUntilEnd)
+            Bury(target);
+        Sides[item.Seat].Grave.Add(item.Card);
+    }
+
+    private void ResolveSnap(StackItem item)
+    {
+        var target = Find(item.TargetUid);
+        if (target != null && target.Card.Pet && target.Controller != item.Seat && !target.UntargetableUntilEnd)
+        {
+            Sides[target.Controller].Field.Remove(target);
+            target.Controller = item.Seat;
+            target.Sick = true;
+            target.Attacking = false;
+            target.Blocking = -1;
+            Sides[item.Seat].Field.Add(target);
+            Note(Sides[item.Seat].Name + " gains control of " + target.Card.Title + ".");
         }
 
-        RemoveMonster(piece);
-        if (piece.Card.Key == "trashy-pet")
-            piece.ReviveNextStandby = true;
-        Sides[piece.Owner].Grave.Add(piece);
-        Note(piece.Card.Title + " is destroyed.");
+        Sides[item.Seat].Grave.Add(item.Card);
+    }
 
-        if (battle && killer?.Card.Key == "shia-unleashed")
+    private void ResolveContingency(StackItem item)
+    {
+        var side = Sides[item.Seat];
+        if (item.GraveIndex >= 0 && item.GraveIndex < side.Grave.Count && side.Grave[item.GraveIndex].Kind == DuelKind.Creature)
         {
-            var pet = Sides[killer.Owner].Grave.FirstOrDefault(card => card.Card.Key == "trashy-pet");
+            var card = side.Grave[item.GraveIndex];
+            side.Grave.RemoveAt(item.GraveIndex);
+            side.Hand.Add(card);
+            Note(side.Name + " returns " + card.Title + ".");
+        }
+
+        side.Grave.Add(item.Card);
+    }
+
+    private void FreeCastFromGrave(int seat)
+    {
+        var side = Sides[seat];
+        var card = side.Grave.FirstOrDefault(item => item.Kind is DuelKind.Instant or DuelKind.Sorcery);
+        if (card == null)
+            return;
+        side.Grave.Remove(card);
+        side.Hand.Add(card);
+        Note(side.Name + " returns " + card.Title + " from the graveyard.");
+    }
+
+    private void BeginTurn(int seat)
+    {
+        Turn = seat;
+        TurnNumber++;
+        var side = Sides[seat];
+        side.LandsPlayed = 0;
+        side.Attacked = false;
+        foreach (var piece in side.Field)
+        {
+            piece.Tapped = false;
+            piece.Sick = false;
+            piece.EnteredThisTurn = false;
+            piece.BlondeUsed = false;
+        }
+
+        foreach (var other in Sides[1 - seat].Field)
+            other.EnteredThisTurn = false;
+
+        Phase = DuelPhase.Untap;
+        Note(side.Name + "'s turn " + TurnNumber + ". Untap.");
+        EmptyMana();
+        Phase = DuelPhase.Upkeep;
+        if (side.ReturnTrashy)
+        {
+            side.ReturnTrashy = false;
+            var pet = side.Grave.FirstOrDefault(card => card.Key == "trashy-pet");
             if (pet != null)
-                SpecialFromGrave(killer.Owner, pet);
-        }
-    }
-
-    private bool Protected(DuelPiece piece, bool battle)
-    {
-        if (Sides[piece.Owner].PetsSafe && piece.Card.Pet)
-            return true;
-        if (battle && piece.Card.Key == "trashy-pet" && Living(piece.Owner).Any(card => card.Uid != piece.Uid && card.Card.Shia && card.FaceUp))
-            return true;
-        return false;
-    }
-
-    private void TriggerNuri(int seat)
-    {
-        var nuri = Living(seat).FirstOrDefault(piece => piece.Card.Key == "nuris-furry" && piece.FaceUp);
-        if (nuri == null)
-            return;
-        nuri.Furious = 3;
-        Sides[seat].PetsSafe = true;
-        foreach (var pet in Living(seat).Where(piece => piece.Card.Pet))
-        {
-            if (pet.AttackMod < 0)
-                pet.AttackMod = 0;
-            if (pet.DefenseMod < 0)
-                pet.DefenseMod = 0;
+            {
+                side.Grave.Remove(pet);
+                Enter(seat, pet, sick: true);
+                Note("Trashy Pet returns to play.");
+            }
         }
 
-        Note("Nuri's Furry becomes FURIOUS.");
+        GivePriority(seat);
     }
 
-    private bool NuriReady(int seat)
+    private void AdvancePhase()
     {
-        return Living(seat).Any(piece => piece.Card.Key == "nuris-furry" && piece.FaceUp);
-    }
-
-    private void Hurt(int seat, int amount)
-    {
-        if (amount <= 0 || Winner != null)
-            return;
-        Sides[seat].Life = Math.Max(0, Sides[seat].Life - amount);
-        Note(Sides[seat].Name + " takes " + amount + " damage.");
+        EmptyMana();
         CheckLife();
+        if (Winner != null || DrawGame)
+            return;
+
+        switch (Phase)
+        {
+            case DuelPhase.Upkeep:
+                Phase = DuelPhase.Draw;
+                Draw(Turn, 1);
+                if (Sides[Turn].DrewFromEmpty)
+                {
+                    Lose(Turn);
+                    return;
+                }
+
+                Note(Sides[Turn].Name + " draws.");
+                GivePriority(Turn);
+                break;
+            case DuelPhase.Draw:
+                Phase = DuelPhase.Main;
+                Note("Main phase.");
+                GivePriority(Turn);
+                break;
+            case DuelPhase.Main:
+            case DuelPhase.AttackEffects:
+            case DuelPhase.BlockEffects:
+            case DuelPhase.Damage:
+                if (Phase == DuelPhase.Damage)
+                {
+                    ResolveCombatDamage();
+                    EmptyMana();
+                    CheckLife();
+                    if (Winner != null || DrawGame)
+                        return;
+                    ClearAttack();
+                    Phase = DuelPhase.Main;
+                    Note("Main phase.");
+                    GivePriority(Turn);
+                    break;
+                }
+
+                if (Phase == DuelPhase.AttackEffects)
+                {
+                    Phase = DuelPhase.Blockers;
+                    declaring = true;
+                    Priority = 1 - Turn;
+                    Note("Assign defenders.");
+                    break;
+                }
+
+                if (Phase == DuelPhase.BlockEffects)
+                {
+                    AssignCombatDamage();
+                    Phase = DuelPhase.Damage;
+                    Note("Damage is assigned. Prevent or redirect it now.");
+                    GivePriority(Turn);
+                    break;
+                }
+
+                Phase = DuelPhase.Discard;
+                Note("Discard phase.");
+                if (Sides[Turn].Hand.Count > 7)
+                {
+                    Prompt = new DuelPrompt { Seat = Turn, Text = "Discard down to seven cards.", Choices = HandChoices(Turn, "discard:") };
+                    return;
+                }
+
+                GivePriority(Turn);
+                break;
+            case DuelPhase.Discard:
+                Phase = DuelPhase.End;
+                Note(Sides[Turn].Name + " is finished.");
+                GivePriority(Turn);
+                break;
+            case DuelPhase.End:
+                Phase = DuelPhase.Heal;
+                Heal();
+                break;
+        }
+    }
+
+    private bool ConfirmAttackers(int seat)
+    {
+        declaring = false;
+        if (!Sides[seat].Field.Any(piece => piece.Attacking))
+        {
+            Note("No attackers.");
+            ClearAttack();
+            Phase = DuelPhase.Main;
+            GivePriority(Turn);
+            return true;
+        }
+
+        Phase = DuelPhase.AttackEffects;
+        Note("Fast effects may be used.");
+        GivePriority(Turn);
+        return true;
+    }
+
+    private bool ConfirmBlockers(int seat)
+    {
+        declaring = false;
+        Phase = DuelPhase.BlockEffects;
+        Note("Fast effects may be used.");
+        GivePriority(Turn);
+        return true;
+    }
+
+    private void AssignCombatDamage()
+    {
+        spoiledLife = 0;
+        foreach (var attacker in Sides[Turn].Field.Where(piece => piece.Attacking).ToList())
+        {
+            var blockers = Sides[1 - Turn].Field.Where(piece => piece.Blocking == attacker.Uid).ToList();
+            var power = PowerOf(attacker);
+            if (!attacker.WasBlocked)
+            {
+                pendingCombat += power;
+                if (attacker.Card.Key == "spoiled-pet" && power > 0)
+                    spoiledLife += 1;
+                Note(attacker.Card.Title + " deals " + power + " to " + Sides[1 - Turn].Name + ".");
+                continue;
+            }
+
+            if (blockers.Count == 0)
+            {
+                Note(attacker.Card.Title + " is blocked, but the defender is gone. It deals no damage.");
+                continue;
+            }
+
+            var remaining = power;
+            for (var i = 0; i < blockers.Count; i++)
+            {
+                var blocker = blockers[i];
+                var dealt = i == blockers.Count - 1 ? remaining : Math.Min(remaining, Math.Max(1, ToughnessOf(blocker) - blocker.Damage));
+                if (blockers.Count == 1)
+                    dealt = power;
+                var stuck = Absorb(blocker, dealt);
+                blocker.Damage += stuck;
+                remaining -= dealt;
+                Note(attacker.Card.Title + " deals " + stuck + " to " + blocker.Card.Title + ".");
+                if (blocker.Card.Pet)
+                    BoostNuri(blocker.Controller);
+            }
+
+            foreach (var blocker in blockers.Where(piece => !piece.Tapped))
+            {
+                var returned = Absorb(attacker, PowerOf(blocker));
+                attacker.Damage += returned;
+                Note(blocker.Card.Title + " deals " + returned + " to " + attacker.Card.Title + ".");
+                if (attacker.Card.Pet)
+                    BoostNuri(attacker.Controller);
+            }
+        }
+    }
+
+    private void ResolveCombatDamage()
+    {
+        foreach (var piece in Sides.SelectMany(side => side.Field))
+        {
+            if (piece.PreventUntilEnd)
+                piece.Damage = 0;
+        }
+
+        Sides[1 - Turn].Life -= pendingCombat;
+        if (spoiledLife > 0)
+        {
+            Sides[Turn].Life += spoiledLife;
+            Note(Sides[Turn].Name + " gains " + spoiledLife + " life.");
+            spoiledLife = 0;
+        }
+
+        pendingCombat = 0;
+        BuryDead();
+        Note("Damage resolves.");
+    }
+
+    private void Heal()
+    {
+        foreach (var piece in Sides.SelectMany(side => side.Field))
+        {
+            piece.Damage = 0;
+            piece.PowerUntilEnd = 0;
+            piece.ToughUntilEnd = 0;
+            piece.PreventUntilEnd = false;
+            piece.Shield = 0;
+            piece.UntargetableUntilEnd = false;
+            piece.Attacking = false;
+            piece.WasBlocked = false;
+            piece.Blocking = -1;
+            piece.AttackBonusUsed = false;
+        }
+
+        EmptyMana();
+        BuryDead();
+        Note("Creatures heal.");
+        BeginTurn(1 - Turn);
+    }
+
+    private bool Discard(int seat, int hand)
+    {
+        if (Phase != DuelPhase.Discard || Prompt?.Seat != seat)
+            return Fail("You are not discarding.");
+        if (hand < 0 || hand >= Sides[seat].Hand.Count)
+            return Fail("That card is not in your hand.");
+        var card = Sides[seat].Hand[hand];
+        Sides[seat].Hand.RemoveAt(hand);
+        Sides[seat].Grave.Add(card);
+        if (Sides[seat].Hand.Count > 7)
+        {
+            Prompt = new DuelPrompt { Seat = seat, Text = "Discard down to seven cards.", Choices = HandChoices(seat, "discard:") };
+            return true;
+        }
+
+        Prompt = null;
+        GivePriority(Turn);
+        return true;
     }
 
     private void CheckLife()
     {
-        if (Sides[0].Life <= 0)
-            Win(1, Sides[0].Name + " has no LP left.");
-        else if (Sides[1].Life <= 0)
-            Win(0, Sides[1].Name + " has no LP left.");
+        var dead0 = Sides[0].Life < 1;
+        var dead1 = Sides[1].Life < 1;
+        if (dead0 && dead1)
+        {
+            DrawGame = true;
+            Phase = DuelPhase.Over;
+            Prompt = null;
+            Note("The game is a draw.");
+            return;
+        }
+
+        if (dead0 || dead1)
+            Lose(dead0 ? 0 : 1);
     }
 
-    private void Win(int seat, string reason)
+    private void Lose(int seat)
     {
-        Winner = seat;
-        Phase = DuelPhase.Ended;
+        Winner = 1 - seat;
+        Phase = DuelPhase.Over;
         Prompt = null;
-        pending = null;
-        Note(reason);
-        Note(Sides[seat].Name + " wins.");
+        Note(Sides[Winner.Value].Name + " wins.");
     }
 
-    private void RemoveMonster(DuelPiece piece)
+    private void BuryDead()
     {
-        for (var seat = 0; seat < 2; seat++)
+        if (Phase == DuelPhase.Damage)
+            return;
+        var buried = true;
+        while (buried)
         {
-            for (var zone = 0; zone < 5; zone++)
+            buried = false;
+            foreach (var side in Sides)
             {
-                if (Sides[seat].Monsters[zone]?.Uid == piece.Uid)
-                    Sides[seat].Monsters[zone] = null;
+                foreach (var piece in side.Field.ToList())
+                {
+                    if (piece.Card.Kind != DuelKind.Creature)
+                        continue;
+                    if (ToughnessOf(piece) <= 0 || piece.Damage >= ToughnessOf(piece))
+                    {
+                        Bury(piece);
+                        buried = true;
+                    }
+                }
             }
         }
     }
 
-    private void SendSpell(DuelPiece piece)
+    private void Bury(DuelPiece piece)
     {
-        for (var zone = 0; zone < 5; zone++)
+        var side = Sides[piece.Controller];
+        if (!side.Field.Remove(piece))
+            return;
+        side.Grave.Add(piece.Card);
+        Note(piece.Card.Title + " is buried.");
+        if (piece.Card.Key == "trashy-pet")
+            side.ReturnTrashy = true;
+        foreach (var other in Sides.SelectMany(item => item.Field))
         {
-            if (Sides[piece.Owner].Spells[zone]?.Uid == piece.Uid)
-                Sides[piece.Owner].Spells[zone] = null;
+            if (other.Blocking == piece.Uid)
+                other.Blocking = -1;
         }
-
-        Sides[piece.Owner].Grave.Add(piece);
     }
 
-    private DuelPiece? Find(int uid)
+    private void Enter(int seat, DuelCard card, bool sick)
     {
-        foreach (var side in Sides)
+        Sides[seat].Field.Add(new DuelPiece
         {
-            foreach (var piece in side.Monsters.Concat(side.Spells).Concat(side.Grave))
-            {
-                if (piece?.Uid == uid)
-                    return piece;
-            }
-        }
-
-        return null;
+            Uid = nextUid++,
+            Card = card,
+            Controller = seat,
+            Sick = sick,
+            EnteredThisTurn = true,
+        });
     }
 
-    private DuelPiece? FindSpell(int seat, int zone)
+    private void ClearAttack()
     {
-        return zone >= 0 && zone < 5 ? Sides[seat].Spells[zone] : null;
-    }
-
-    private List<DuelPiece> Living(int seat)
-    {
-        return Sides[seat].Monsters.Where(piece => piece != null).Cast<DuelPiece>().ToList();
-    }
-
-    private bool HeartBonus(int seat, DuelPiece piece)
-    {
-        return Living(seat).Any(card => card.Uid != piece.Uid && card.Card.Key == "the-heart" && card.FaceUp);
-    }
-
-    private bool HasMaterial(string key)
-    {
-        return Sides[Turn].Hand.Any(card => card.Key == key) || Living(Turn).Any(piece => piece.Card.Key == key);
-    }
-
-    private bool MaterialOnField(string key)
-    {
-        return Living(Turn).Any(piece => piece.Card.Key == key);
-    }
-
-    private bool TakeMaterial(string key)
-    {
-        var field = Living(Turn).FirstOrDefault(piece => piece.Card.Key == key);
-        if (field != null)
+        foreach (var piece in Sides.SelectMany(side => side.Field))
         {
-            RemoveMonster(field);
-            Sides[Turn].Grave.Add(field);
-            return key == "blonde";
+            piece.Attacking = false;
+            piece.WasBlocked = false;
+            piece.Blocking = -1;
         }
-
-        var index = Sides[Turn].Hand.FindIndex(card => card.Key == key);
-        if (index >= 0)
-        {
-            var card = Sides[Turn].Hand[index];
-            Sides[Turn].Hand.RemoveAt(index);
-            Sides[Turn].Grave.Add(new DuelPiece { Uid = nextUid++, Card = card, Owner = Turn, FaceUp = true });
-        }
-
-        return key == "blonde";
     }
 
-    private int FreeMonster(int seat)
+    private void GivePriority(int seat)
     {
-        for (var zone = 0; zone < 5; zone++)
-        {
-            if (Sides[seat].Monsters[zone] == null)
-                return zone;
-        }
-
-        return -1;
+        declaring = false;
+        Priority = seat;
+        passes = 0;
     }
 
-    private int FreeSpell(int seat)
+    private bool CanCastTiming(int seat, DuelCard card)
     {
-        for (var zone = 0; zone < 5; zone++)
-        {
-            if (Sides[seat].Spells[zone] == null)
-                return zone;
-        }
-
-        return -1;
-    }
-
-    private bool TryHand(int index, out DuelCard card)
-    {
-        card = null!;
-        if (index < 0 || index >= Sides[Turn].Hand.Count)
+        if (Phase is DuelPhase.Untap or DuelPhase.Heal or DuelPhase.Over or DuelPhase.Attackers or DuelPhase.Blockers)
             return false;
-        card = Sides[Turn].Hand[index];
+        if (Phase == DuelPhase.Damage)
+            return card.Key == "behave" || card.Kind == DuelKind.Interrupt;
+        if (card.Fast)
+            return Phase is DuelPhase.Upkeep or DuelPhase.Draw or DuelPhase.Main or DuelPhase.AttackEffects or DuelPhase.BlockEffects or DuelPhase.Discard or DuelPhase.End;
+        return seat == Turn && Phase == DuelPhase.Main && Stack.Count == 0 && waiting == null;
+    }
+
+    private bool NeedsTarget(DuelCard card) => card.Key is "the-shank" or "finger-snap" or "hurty-fangy" or "contingency-plan" or "mock-spark" or "mock-jab" or "first-step" or "earn-it" or "outgrow";
+
+    private List<DuelChoice> TargetsFor(int seat, DuelCard card)
+    {
+        var choices = new List<DuelChoice>();
+        if (card.Key is "hurty-fangy" or "mock-spark" or "mock-jab")
+        {
+            choices.Add(new DuelChoice { Id = "target:" + (1000 + 1 - seat), Label = Sides[1 - seat].Name });
+            return choices;
+        }
+
+        if (card.Key == "contingency-plan")
+        {
+            for (var i = 0; i < Sides[seat].Grave.Count; i++)
+            {
+                if (Sides[seat].Grave[i].Kind == DuelKind.Creature)
+                    choices.Add(new DuelChoice { Id = "grave:" + i, Label = Sides[seat].Grave[i].Title });
+            }
+
+            return choices;
+        }
+
+        foreach (var piece in Sides.SelectMany(side => side.Field))
+        {
+            if (piece.UntargetableUntilEnd)
+                continue;
+            if (card.Key == "the-shank" && piece.Card.Kind == DuelKind.Creature && piece.EnteredThisTurn)
+                choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
+            if (card.Key == "finger-snap" && piece.Card.Pet && piece.Controller != seat)
+                choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
+            if (card.Key is "first-step" or "earn-it" or "outgrow" && piece.Card.Kind == DuelKind.Creature && piece.Controller == seat)
+                choices.Add(new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title });
+        }
+
+        return choices;
+    }
+
+    private bool CanPay(int seat, ManaCost cost)
+    {
+        var pool = (int[])Sides[seat].Mana.Clone();
+        var lands = Sides[seat].Field.Where(piece => piece.Card.Kind == DuelKind.Land && !piece.Tapped && piece.Card.LandColor != null).ToList();
+        return Spend(pool, cost, lands, pay: false);
+    }
+
+    private bool Pay(int seat, ManaCost cost)
+    {
+        var lands = Sides[seat].Field.Where(piece => piece.Card.Kind == DuelKind.Land && !piece.Tapped && piece.Card.LandColor != null).ToList();
+        return Spend(Sides[seat].Mana, cost, lands, pay: true);
+    }
+
+    private static bool Spend(int[] pool, ManaCost cost, List<DuelPiece> lands, bool pay)
+    {
+        var need = new[] { cost.White, cost.Blue, cost.Black, cost.Red, cost.Green };
+        var used = new bool[lands.Count];
+        for (var color = 0; color < 5; color++)
+        {
+            while (need[color] > 0)
+            {
+                if (pool[color] > 0)
+                {
+                    pool[color]--;
+                    need[color]--;
+                    continue;
+                }
+
+                var index = -1;
+                for (var i = 0; i < lands.Count; i++)
+                {
+                    if (!used[i] && lands[i].Card.LandColor == (ManaColor)color)
+                    {
+                        index = i;
+                        break;
+                    }
+                }
+
+                if (index < 0)
+                    return false;
+                used[index] = true;
+                need[color]--;
+            }
+        }
+
+        var generic = cost.Generic;
+        for (var color = 0; color < 5 && generic > 0; color++)
+        {
+            var take = Math.Min(generic, pool[color]);
+            pool[color] -= take;
+            generic -= take;
+        }
+
+        for (var i = 0; i < lands.Count && generic > 0; i++)
+        {
+            if (used[i])
+                continue;
+            used[i] = true;
+            generic--;
+        }
+
+        if (generic > 0)
+            return false;
+        if (!pay)
+            return true;
+        for (var i = 0; i < lands.Count; i++)
+        {
+            if (used[i])
+                lands[i].Tapped = true;
+        }
+
         return true;
+    }
+
+    private bool CanAltUnleashed(int seat)
+    {
+        return Sides[seat].Field.Any(piece => piece.Card.Title == "Blonde") && Sides[seat].Field.Any(piece => piece.Card.Title == "Trashy Pet");
+    }
+
+    private bool CanAltAscendant(int seat)
+    {
+        return Sides[seat].Field.Any(piece => piece.Card.Title == "Kiku");
+    }
+
+    private void SacrificeOne(int seat, string title)
+    {
+        var piece = Sides[seat].Field.FirstOrDefault(item => item.Card.Title == title);
+        if (piece != null)
+            Bury(piece);
+    }
+
+    private void BeginApprentice(int seat)
+    {
+        var choices = Sides[seat].Field
+            .Where(piece => piece.Card.Kind == DuelKind.Creature)
+            .Select(piece => new DuelChoice { Id = "target:" + piece.Uid, Label = piece.Card.Title })
+            .ToList();
+        if (choices.Count == 0)
+            return;
+        if (choices.Count == 1)
+        {
+            FinishApprentice(seat, int.Parse(choices[0].Id["target:".Length..]));
+            return;
+        }
+
+        pending = "apprentice";
+        Prompt = new DuelPrompt { Seat = seat, Text = "Choose a Summon for Apprentice.", Choices = choices };
+    }
+
+    private bool FinishApprentice(int seat, int uid)
+    {
+        pending = "";
+        var piece = Find(uid);
+        if (piece != null && piece.Controller == seat && piece.Card.Kind == DuelKind.Creature)
+        {
+            piece.PowerUntilEnd += 1;
+            piece.ToughUntilEnd += 1;
+            Note(piece.Card.Title + " gets +1/+1 until end of turn.");
+        }
+
+        return true;
+    }
+
+    private void ResolvePump(StackItem item, int power, int toughness)
+    {
+        var target = Find(item.TargetUid);
+        if (target != null && target.Controller == item.Seat && target.Card.Kind == DuelKind.Creature && !target.UntargetableUntilEnd)
+        {
+            target.PowerUntilEnd += power;
+            target.ToughUntilEnd += toughness;
+            Note(target.Card.Title + " gets +" + power + "/+" + toughness + " until end of turn.");
+        }
+
+        Sides[item.Seat].Grave.Add(item.Card);
+    }
+
+    private void ResolveEarn(StackItem item)
+    {
+        var target = Find(item.TargetUid);
+        if (target != null && target.Controller == item.Seat && target.Card.Kind == DuelKind.Creature && !target.UntargetableUntilEnd)
+        {
+            target.Shield += 3;
+            Note(target.Card.Title + " ignores the next 3 damage this turn.");
+        }
+
+        Sides[item.Seat].Grave.Add(item.Card);
+    }
+
+    private void ResolveOutgrow(StackItem item)
+    {
+        var target = Find(item.TargetUid);
+        if (target != null && target.Controller == item.Seat && target.Card.Kind == DuelKind.Creature)
+        {
+            Bury(target);
+            Draw(item.Seat, 2);
+            Note(Sides[item.Seat].Name + " outgrows " + target.Card.Title + ".");
+        }
+
+        Sides[item.Seat].Grave.Add(item.Card);
+    }
+
+    private int Absorb(DuelPiece piece, int amount)
+    {
+        if (amount <= 0 || piece.PreventUntilEnd)
+            return piece.PreventUntilEnd ? 0 : amount;
+        if (piece.Shield <= 0)
+            return amount;
+        var prevented = Math.Min(piece.Shield, amount);
+        piece.Shield -= prevented;
+        return amount - prevented;
+    }
+
+    private void SacrificeNamed(int seat, string first, string second)
+    {
+        foreach (var name in new[] { first, second })
+        {
+            var piece = Sides[seat].Field.FirstOrDefault(item => item.Card.Title == name);
+            if (piece != null)
+                Bury(piece);
+        }
+    }
+
+    private bool HasFixer(int seat) => Sides[seat].Field.Any(piece => piece.Card.Key == "benevolent-micromanagement");
+
+    private bool HasStandard(int seat) => Sides[seat].Field.Any(piece => piece.Card.Key == "higher-standard");
+
+    private bool HasOtherHeart(DuelPiece piece)
+    {
+        return Sides[piece.Controller].Field.Any(other => other.Card.Key == "the-heart" && other.Uid != piece.Uid);
+    }
+
+    private bool OpponentHas(int seat, string key) => Sides[seat].Field.Any(piece => piece.Card.Key == key);
+
+    private void BoostNuri(int seat)
+    {
+        foreach (var piece in Sides[seat].Field.Where(item => item.Card.Key == "nuris-furry"))
+        {
+            piece.PowerUntilEnd += 2;
+            piece.ToughUntilEnd += 2;
+        }
+    }
+
+    private void Fill(int seat, DuelLoadout loadout)
+    {
+        Sides[seat].Deck.AddRange(loadout.Main);
+        Shuffle(Sides[seat].Deck);
     }
 
     private void Shuffle(List<DuelCard> cards)
@@ -1292,6 +1351,53 @@ internal sealed class DuelMatch
         }
     }
 
+    private void Draw(int seat, int count)
+    {
+        for (var i = 0; i < count; i++)
+            DrawOne(seat);
+    }
+
+    private bool DrawOne(int seat)
+    {
+        var side = Sides[seat];
+        if (side.Deck.Count == 0)
+        {
+            side.DrewFromEmpty = true;
+            Note(side.Name + " cannot draw.");
+            return false;
+        }
+
+        side.Hand.Add(side.Deck[0]);
+        side.Deck.RemoveAt(0);
+        return true;
+    }
+
+    private bool TakeHand(int seat, int hand, out DuelCard card)
+    {
+        card = null!;
+        if (hand < 0 || hand >= Sides[seat].Hand.Count)
+            return false;
+        card = Sides[seat].Hand[hand];
+        Sides[seat].Hand.RemoveAt(hand);
+        return true;
+    }
+
+    private DuelPiece? Find(int uid) => Sides.SelectMany(side => side.Field).FirstOrDefault(piece => piece.Uid == uid);
+
+    private List<DuelChoice> HandChoices(int seat, string prefix)
+    {
+        var choices = new List<DuelChoice>();
+        for (var i = 0; i < Sides[seat].Hand.Count; i++)
+            choices.Add(new DuelChoice { Id = prefix + i, Label = Sides[seat].Hand[i].Title });
+        return choices;
+    }
+
+    private void EmptyMana()
+    {
+        foreach (var side in Sides)
+            Array.Clear(side.Mana);
+    }
+
     private bool Fail(string error)
     {
         LastError = error;
@@ -1300,29 +1406,9 @@ internal sealed class DuelMatch
 
     private void Note(string line)
     {
-        log.Add(line);
-        if (log.Count > 40)
-            log.RemoveAt(0);
         LastError = "";
-    }
-
-    private enum PendingKind
-    {
-        Summon,
-        Spell,
-        Monster,
-        Protect,
-    }
-
-    private sealed class Pending
-    {
-        public PendingKind Kind;
-        public int Seat;
-        public int? Subject;
-        public int? Target;
-        public DuelCard? Card;
-        public int HandIndex = -1;
-        public int Zone = -1;
-        public bool Negated;
+        Log.Add(line);
+        if (Log.Count > 48)
+            Log.RemoveAt(0);
     }
 }

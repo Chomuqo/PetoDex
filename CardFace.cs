@@ -966,10 +966,12 @@ internal static class CardFace
         if (text.Length == 0)
             return;
 
-        var at = plane.Project(local.X, local.Y);
-        var scale = Math.Clamp(plane.Scale(local.X, local.Y), 0.7f, 1.15f);
         using (font.Push())
-            draw.AddText(ImGui.GetFont(), size * scale, at, Color(color), text);
+        {
+            var before = draw.VtxBuffer.Size;
+            draw.AddText(ImGui.GetFont(), size, plane.Origin + local, Color(color), text);
+            WarpText(draw, plane, before);
+        }
     }
 
     internal static void DrawOnPlane(
@@ -984,14 +986,27 @@ internal static class CardFace
         if (text.Length == 0)
             return;
 
-        var at = plane.Project(local.X, local.Y);
-        var scale = Math.Clamp(plane.Scale(local.X, local.Y), 0.45f, 1.25f);
         using (font.Push())
         {
             var measured = ImGui.CalcTextSize(text);
-            var textScale = size * scale / Math.Max(1f, ImGui.GetFontSize());
+            var textScale = size / Math.Max(1f, ImGui.GetFontSize());
             var width = measured.X * textScale;
-            draw.AddText(ImGui.GetFont(), size * scale, new Vector2(at.X - width * 0.5f, at.Y), Color(color), text);
+            var flat = plane.Origin + local;
+            var before = draw.VtxBuffer.Size;
+            draw.AddText(ImGui.GetFont(), size, new Vector2(flat.X - width * 0.5f, flat.Y), Color(color), text);
+            WarpText(draw, plane, before);
+        }
+    }
+
+    private static void WarpText(ImDrawListPtr draw, Plane plane, int before)
+    {
+        var verts = draw.VtxBuffer;
+        for (var i = before; i < verts.Size; i++)
+        {
+            var vert = verts[i];
+            var local = vert.Pos - plane.Origin;
+            vert.Pos = plane.Project(local.X, local.Y);
+            verts[i] = vert;
         }
     }
 

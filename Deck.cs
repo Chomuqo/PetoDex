@@ -21,7 +21,11 @@ internal static class Deck
         string Art = "",
         bool Spell = false,
         bool Trap = false,
-        bool Fusion = false);
+        bool Fusion = false,
+        bool Land = false,
+        bool Magic = false,
+        string Cost = "",
+        bool Creature = false);
 
     public static List<Card> Build(JsonElement profile)
     {
@@ -58,6 +62,8 @@ internal static class Deck
     {
         if (card.General)
             return 0;
+        if (card.Land)
+            return 5;
         if (card.Fusion)
             return 2;
         if (card.Spell)
