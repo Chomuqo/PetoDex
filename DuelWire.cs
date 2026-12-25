@@ -69,13 +69,28 @@ internal sealed class DuelWire
         {
             if (move.Seq <= Applied)
                 continue;
-            if (move.Seq != Applied + 1 || Match == null || !move.Apply(Match))
+            if (move.Seq != Applied + 1 || Match == null)
+            {
+                Clear("The duel fell out of sync.");
+                return false;
+            }
+
+            if (!Match.Allows(move, out var refused))
+            {
+                Notice = refused.Length > 0 ? refused : "That move was refused.";
+                Applied = move.Seq;
+                continue;
+            }
+
+            if (!move.Apply(Match))
             {
                 Clear("The duel fell out of sync.");
                 return false;
             }
 
             Applied = move.Seq;
+            if (Notice.Length > 0 && Notice != "Could not reach the duel.")
+                Notice = "";
         }
 
         return true;

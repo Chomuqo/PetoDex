@@ -135,6 +135,101 @@ internal sealed class DuelMatch
 
     public bool Declaring => declaring;
 
+    public DuelMatch Clone() => new(this);
+
+    public bool Allows(DuelMove move, out string error)
+    {
+        var probe = Clone();
+        if (move.Apply(probe))
+        {
+            error = "";
+            return true;
+        }
+
+        error = probe.LastError;
+        return false;
+    }
+
+    private DuelMatch(DuelMatch other)
+    {
+        rng = other.rng;
+        nextUid = other.nextUid;
+        passes = other.passes;
+        pendingTarget = other.pendingTarget;
+        pending = other.pending;
+        pendingCard = other.pendingCard;
+        pendingHand = other.pendingHand;
+        pendingAlt = other.pendingAlt;
+        declaring = other.declaring;
+        waiting = other.waiting == null ? null : CopyItem(other.waiting);
+        pendingCombat = other.pendingCombat;
+        spoiledLife = other.spoiledLife;
+        quietPass = other.quietPass;
+        Sides = [CopySide(other.Sides[0]), CopySide(other.Sides[1])];
+        Turn = other.Turn;
+        TurnNumber = other.TurnNumber;
+        Priority = other.Priority;
+        Phase = other.Phase;
+        Winner = other.Winner;
+        DrawGame = other.DrawGame;
+        Prompt = other.Prompt == null ? null : new DuelPrompt
+        {
+            Seat = other.Prompt.Seat,
+            Text = other.Prompt.Text,
+            Choices = [.. other.Prompt.Choices],
+        };
+        LastError = other.LastError;
+        Log.AddRange(other.Log);
+        foreach (var item in other.Stack)
+            Stack.Add(CopyItem(item));
+    }
+
+    private static DuelSide CopySide(DuelSide side)
+    {
+        var copy = new DuelSide { Name = side.Name, Life = side.Life, LandsPlayed = side.LandsPlayed, Attacked = side.Attacked, DrewFromEmpty = side.DrewFromEmpty, ReturnTrashy = side.ReturnTrashy };
+        copy.Deck.AddRange(side.Deck);
+        copy.Hand.AddRange(side.Hand);
+        copy.Grave.AddRange(side.Grave);
+        Array.Copy(side.Mana, copy.Mana, side.Mana.Length);
+        foreach (var piece in side.Field)
+        {
+            copy.Field.Add(new DuelPiece
+            {
+                Uid = piece.Uid,
+                Card = piece.Card,
+                Controller = piece.Controller,
+                Tapped = piece.Tapped,
+                Sick = piece.Sick,
+                Damage = piece.Damage,
+                PowerUntilEnd = piece.PowerUntilEnd,
+                ToughUntilEnd = piece.ToughUntilEnd,
+                PreventUntilEnd = piece.PreventUntilEnd,
+                UntargetableUntilEnd = piece.UntargetableUntilEnd,
+                Attacking = piece.Attacking,
+                WasBlocked = piece.WasBlocked,
+                Blocking = piece.Blocking,
+                EnteredThisTurn = piece.EnteredThisTurn,
+                HeartUsed = piece.HeartUsed,
+                BlondeUsed = piece.BlondeUsed,
+                AttackBonusUsed = piece.AttackBonusUsed,
+                Shield = piece.Shield,
+            });
+        }
+
+        return copy;
+    }
+
+    private static StackItem CopyItem(StackItem item) => new()
+    {
+        Seat = item.Seat,
+        Card = item.Card,
+        TargetUid = item.TargetUid,
+        GraveIndex = item.GraveIndex,
+        PaidLife = item.PaidLife,
+        AltCost = item.AltCost,
+        Countered = item.Countered,
+    };
+
     public string PhaseName => Phase switch
     {
         DuelPhase.Untap => "Untap",
@@ -262,6 +357,8 @@ internal sealed class DuelMatch
             return Fail("You need Kiku in play.");
         if (!alt && !CanPay(seat, card.Cost))
             return Fail("You cannot pay " + card.Cost.Words() + ".");
+        if (NeedsTarget(card) && TargetsFor(seat, card).Count == 0)
+            return Fail(card.Title + " has no legal target.");
 
         pending = "cast";
         pendingCard = card;
@@ -269,10 +366,7 @@ internal sealed class DuelMatch
         pendingAlt = alt;
         if (NeedsTarget(card))
         {
-            var choices = TargetsFor(seat, card);
-            if (choices.Count == 0)
-                return Fail(card.Title + " has no legal target.");
-            Prompt = new DuelPrompt { Seat = seat, Text = "Choose a target for " + card.Title + ".", Choices = choices };
+            Prompt = new DuelPrompt { Seat = seat, Text = "Choose a target for " + card.Title + ".", Choices = TargetsFor(seat, card) };
             return true;
         }
 

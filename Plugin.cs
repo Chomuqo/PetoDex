@@ -3074,6 +3074,12 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (duelWire.Busy)
             return false;
+        if (duelWire.Match != null && !duelWire.Match.Allows(move, out var refused))
+        {
+            duelWire.Notice = refused.Length > 0 ? refused : "That move is not legal now.";
+            return false;
+        }
+
         _ = SendDuelMoveAsync(move);
         return true;
     }

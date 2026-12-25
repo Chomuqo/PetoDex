@@ -77,7 +77,7 @@ internal static class DeckBook
 
     private static bool Named(JsonElement profile, string match)
     {
-        foreach (var field in new[] { "displayName", "name", "petName", "nickname" })
+        foreach (var field in new[] { "displayName", "name", "petName", "nickname", "realName" })
         {
             var value = Fold(Text(profile, field));
             if (value.Contains(match, StringComparison.Ordinal))

@@ -645,28 +645,29 @@ internal sealed class DuelUi
             {
                 var card = game.Sides[localSeat].Hand[handPick];
                 var hand = handPick;
-                if (card.Kind == DuelKind.Land)
+                if (card.Kind == DuelKind.Land && Legal(game, "land", hand))
                     ActionButton("Play land", height, gap, primary: true, () => Play(game, "land", hand, apply: () => game.PlayLand(localSeat, hand)));
-                if (card.Kind != DuelKind.Land)
+                if (card.Kind != DuelKind.Land && Legal(game, "cast", hand))
                     ActionButton("Cast", height, gap, primary: true, () => Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand)));
-                if (card.Key == "shia-unleashed")
+                if (card.Key == "shia-unleashed" && Legal(game, "cast", hand, defense: true))
                     ActionButton("Sacrifice Blonde and Trashy Pet", height, gap, primary: false, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
-                if (card.Key == "kiku-ascendant")
+                if (card.Key == "kiku-ascendant" && Legal(game, "cast", hand, defense: true))
                     ActionButton("Sacrifice Kiku", height, gap, primary: false, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
             }
 
             var selected = game.Sides[localSeat].Field.FirstOrDefault(piece => piece.Uid == fieldPick);
             if (selected != null)
             {
-                if (selected.Card.Kind == DuelKind.Land)
+                if (selected.Card.Kind == DuelKind.Land && Legal(game, "tap", zone: selected.Uid))
                     ActionButton("Tap for essence", height, gap, primary: true, () => Play(game, "tap", zone: selected.Uid, apply: () => game.TapLand(localSeat, selected.Uid)));
-                if (selected.Card.Key == "the-heart")
+                if (selected.Card.Key == "the-heart" && Legal(game, "heart", zone: selected.Uid))
                     ActionButton("Return Pets", height, gap, primary: false, () => Play(game, "heart", zone: selected.Uid, apply: () => game.ActivateHeart(localSeat, selected.Uid)));
             }
 
-            if (game.Phase == DuelPhase.Main && game.Turn == localSeat && !game.Sides[localSeat].Attacked)
+            if (Legal(game, "beginAttack"))
                 ActionButton("Attack", height, gap, primary: false, () => Play(game, "beginAttack", apply: () => game.BeginAttack(localSeat)));
-            ActionButton(game.Declaring ? "Confirm" : "Pass", height, gap, primary: true, () => Play(game, "pass", apply: () => game.Pass(localSeat)));
+            if (Legal(game, "pass"))
+                ActionButton(game.Declaring ? "Confirm" : "Pass", height, gap, primary: true, () => Play(game, "pass", apply: () => game.Pass(localSeat)));
         }
         else if (game.Winner == null)
         {
@@ -818,12 +819,18 @@ internal sealed class DuelUi
         {
             if (wire == null || onMove == null || wire.Busy)
                 return;
-            onMove(wire.Make(op, hand, zone, defense, monster, choice));
+            if (!onMove(wire.Make(op, hand, zone, defense, monster, choice)))
+                return;
             handPick = -1;
             return;
         }
 
         Act(apply?.Invoke() ?? false);
+    }
+
+    private bool Legal(DuelMatch game, string op, int hand = -1, int zone = -1, bool defense = false)
+    {
+        return game.Allows(new DuelMove { Seat = localSeat, Op = op, Hand = hand, Zone = zone, Defense = defense }, out _);
     }
 
     private void Act(bool ok)
