@@ -43,14 +43,14 @@ internal static class DeckBook
         return Card(id, title, body, false, rarity, Math.Clamp(level, 1, 8), power, toughness, typeLine, art, spell, magic: true, cost: cost, creature: creature);
     }
 
-    private sealed record Assignment(string Match, Func<JsonElement, List<Deck.Card>> Build);
+    private sealed record Assignment(string Key, string Match, Func<JsonElement, List<Deck.Card>> Build);
 
     private static readonly Assignment[] Assignments =
     [
-        new("cecilia", Cecilia),
-        new("shia", Shia),
-        new("kiku", Kiku),
-        new("kina", Kina),
+        new("cecilia", "cecilia", Cecilia),
+        new("shia", "shia", Shia),
+        new("kiku", "kiku", Kiku),
+        new("kina", "nkimi", Kina),
     ];
 
     public static List<Deck.Card>? For(JsonElement profile)
@@ -69,7 +69,7 @@ internal static class DeckBook
         foreach (var assignment in Assignments)
         {
             if (Named(profile, assignment.Match))
-                return assignment.Match;
+                return assignment.Key;
         }
 
         return null;
@@ -79,12 +79,20 @@ internal static class DeckBook
     {
         foreach (var field in new[] { "displayName", "name", "petName", "nickname" })
         {
-            var value = Text(profile, field);
-            if (value.Contains(match, StringComparison.OrdinalIgnoreCase))
+            var value = Fold(Text(profile, field));
+            if (value.Contains(match, StringComparison.Ordinal))
                 return true;
         }
 
         return false;
+    }
+
+    private static string Fold(string value)
+    {
+        return value.Replace("'", "", StringComparison.Ordinal)
+            .Replace("’", "", StringComparison.Ordinal)
+            .Replace("`", "", StringComparison.Ordinal)
+            .ToLowerInvariant();
     }
 
     private static List<Deck.Card> Cecilia(JsonElement profile)
