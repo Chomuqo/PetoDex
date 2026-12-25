@@ -406,8 +406,10 @@ internal sealed class DuelMatch
             return true;
         }
 
-        if (piece.Tapped || piece.Sick)
-            return Fail(piece.Card.Title + " cannot attack.");
+        if (piece.Sick)
+            return Fail(piece.Card.Title + " entered this turn. It can block, but it cannot attack yet.");
+        if (piece.Tapped)
+            return Fail(piece.Card.Title + " is tapped and cannot attack.");
         if (OpponentHas(1 - seat, "mistress-time"))
             return Fail("Mistress time: those Summons can't attack.");
         piece.Attacking = true;
@@ -1103,7 +1105,7 @@ internal sealed class DuelMatch
         }
 
         pendingCombat = 0;
-        BuryDead();
+        BuryDead(true);
         Note("Damage resolves.");
     }
 
@@ -1174,9 +1176,9 @@ internal sealed class DuelMatch
         Note(Sides[Winner.Value].Name + " wins.");
     }
 
-    private void BuryDead()
+    private void BuryDead(bool resolveCombat = false)
     {
-        if (Phase == DuelPhase.Damage)
+        if (Phase == DuelPhase.Damage && !resolveCombat)
             return;
         var buried = true;
         while (buried)

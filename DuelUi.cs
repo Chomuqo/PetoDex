@@ -41,6 +41,14 @@ internal sealed class DuelUi
     private int handPick = -1;
     private int fieldPick = -1;
     private int blockPick = -1;
+    private int dragHand = -1;
+    private bool dragMoved;
+    private int lastFieldUid = -1;
+    private double lastFieldTime;
+    private readonly Dictionary<int, Vector2> pieceAt = [];
+    private Vector2 dropMin;
+    private Vector2 dropMax;
+    private bool dropReady;
     private float aiWait;
     private string notice = "";
     private bool placed;
@@ -211,11 +219,13 @@ internal sealed class DuelUi
             extra++;
         if (notice.Length > 0 || (networked && wire != null && wire.Notice.Length > 0))
             extra++;
+        if (CombatHint(game).Length > 0)
+            extra++;
         if (game.LastError.Length > 0)
             extra++;
 
         var cast = game.Waiting != null ? Math.Max(54f, fieldRow * 0.42f) : 0f;
-        var chrome = 38f * uiScale * 2f + 22f * uiScale * 2f + 18f * uiScale * 4f + 30f * uiScale + 78f * uiScale + cast + line * extra + spacing * 8f + 18f * uiScale;
+        var chrome = 38f * uiScale * 2f + 22f * uiScale * 2f + 18f * uiScale * 4f + 30f * uiScale + 116f * uiScale + cast + line * extra + spacing * 8f + 18f * uiScale;
         var body = Math.Max(160f, avail.Y - chrome);
         FitBoard(body, avail.X, game.Sides[localSeat].Hand.Count);
     }
@@ -229,6 +239,8 @@ internal sealed class DuelUi
         handPick = -1;
         fieldPick = -1;
         blockPick = -1;
+        dragHand = -1;
+        dragMoved = false;
         notice = "";
         hoverCard = null;
         hoverPiece = null;
@@ -243,6 +255,8 @@ internal sealed class DuelUi
         handPick = -1;
         fieldPick = -1;
         blockPick = -1;
+        dragHand = -1;
+        dragMoved = false;
         notice = "";
         aiWait = 0.4f;
         arenaPlaced = false;
@@ -351,6 +365,8 @@ internal sealed class DuelUi
         hoverCard = null;
         hoverPiece = null;
         hoverBack = false;
+        dropReady = false;
+        pieceAt.Clear();
 
         TickResolve(game);
         DrawTable(seal);
@@ -380,6 +396,9 @@ internal sealed class DuelUi
             DrawField(game, foe, fonts, seal, lands: false);
 
             DrawPhaseStrip(game);
+            var combatHint = CombatHint(game);
+            if (combatHint.Length > 0)
+                ImGui.TextColored(Gold, combatHint);
             DrawCasting(game, fonts);
             if (game.Stack.Count > 0)
                 ImGui.TextColored(InkSoft, string.Join("  ·  ", game.Stack.Select(item => item.Card.Title)));
@@ -397,6 +416,7 @@ internal sealed class DuelUi
             DrawActions(game);
 
             DrawField(game, localSeat, fonts, seal, lands: false);
+            DrawBlockArrows(game);
             DrawField(game, localSeat, fonts, seal, lands: true);
             DrawSeatBar(game, localSeat, fonts, seal);
             DrawEssenceBar(game, localSeat);
@@ -469,6 +489,8 @@ internal sealed class DuelUi
         DrawRowMark(lands);
         DrawZonePlate();
         var rowTop = ImGui.GetCursorPosY();
+        if (seat == localSeat)
+            NoteDropZone();
         if (field.Count == 0)
         {
             ImGui.Dummy(new Vector2(size.X, fieldRow));
@@ -491,7 +513,10 @@ internal sealed class DuelUi
             ImGui.BeginGroup();
             var pos = ImGui.GetCursorScreenPos();
             if (ImGui.InvisibleButton("##field-" + piece.Uid, size))
-                ClickField(game, piece);
+            {
+                if (!DoubleTapLand(game, piece))
+                    ClickField(game, piece);
+            }
             if (ImGui.IsItemHovered())
             {
                 hoverPiece = piece;
@@ -500,8 +525,10 @@ internal sealed class DuelUi
             }
 
             var draw = ImGui.GetWindowDrawList();
+            if (piece.Card.Kind == DuelKind.Creature)
+                pieceAt[piece.Uid] = pos + size * 0.5f;
             DrawPiece(draw, pos, scale, piece, game, fonts);
-            if (FieldPlayable(game, piece))
+            if (FieldPlayable(game, piece) || BlockTarget(game, piece))
                 DrawLitBorder(draw, pos, size);
             if (fieldPick == piece.Uid || blockPick == piece.Uid)
                 draw.AddRect(pos - new Vector2(2f, 2f), pos + size + new Vector2(2f, 2f), ImGui.ColorConvertFloat4ToU32(Gold), 4f, ImDrawFlags.None, 2f);
@@ -519,6 +546,22 @@ internal sealed class DuelUi
         var used = ImGui.GetCursorPosY() - rowTop;
         if (used < fieldRow)
             ImGui.Dummy(new Vector2(1f, fieldRow - used));
+    }
+
+    private string CombatHint(DuelMatch game)
+    {
+        if (game.Declaring && game.Phase == DuelPhase.Attackers && game.Turn == localSeat)
+            return "Click your Summons to attack, then Confirm. A Summon that entered this turn can block, but it cannot attack.";
+        if (game.Declaring && game.Phase == DuelPhase.Blockers && game.Turn != localSeat)
+            return blockPick < 0
+                ? "Click one of your Summons, then click the attacker it will block. Confirm when ready."
+                : "Now click the attacking Summon it will block.";
+        return "";
+    }
+
+    private bool BlockTarget(DuelMatch game, DuelPiece piece)
+    {
+        return blockPick >= 0 && game.Declaring && game.Phase == DuelPhase.Blockers && game.Turn != localSeat && piece.Attacking && piece.Controller != localSeat;
     }
 
     private bool FieldPlayable(DuelMatch game, DuelPiece piece)
@@ -550,6 +593,13 @@ internal sealed class DuelUi
         handPick = -1;
         if (game.Declaring && game.Phase == DuelPhase.Attackers && game.Turn == localSeat && piece.Controller == localSeat)
         {
+            if (piece.Sick)
+            {
+                notice = piece.Card.Title + " entered this turn. It can block, but it cannot attack yet.";
+                return;
+            }
+
+            notice = "";
             Play(game, "attack", zone: piece.Uid, apply: () => game.DeclareAttack(localSeat, piece.Uid));
             return;
         }
@@ -558,21 +608,84 @@ internal sealed class DuelUi
         {
             if (piece.Controller == localSeat)
             {
+                if (piece.Card.Kind != DuelKind.Creature || piece.Tapped)
+                {
+                    notice = "Only an untapped Summon can block.";
+                    return;
+                }
+
                 blockPick = piece.Uid;
                 fieldPick = piece.Uid;
+                notice = "Now click the attacker " + piece.Card.Title + " will block.";
                 return;
             }
 
-            if (blockPick >= 0 && piece.Attacking)
+            if (blockPick < 0)
+            {
+                notice = "Click one of your Summons first, then click the attacker.";
+                return;
+            }
+
+            if (piece.Attacking)
             {
                 var blocker = blockPick;
                 Play(game, "block", hand: piece.Uid, zone: blocker, apply: () => game.DeclareBlock(localSeat, blocker, piece.Uid));
                 blockPick = -1;
+                notice = "";
                 return;
             }
+
+            notice = "That Summon is not attacking.";
+            return;
         }
 
         fieldPick = piece.Uid;
+    }
+
+    private bool DoubleTapLand(DuelMatch game, DuelPiece piece)
+    {
+        var now = ImGui.GetTime();
+        var doubled = lastFieldUid == piece.Uid && now - lastFieldTime <= ImGui.GetIO().MouseDoubleClickTime;
+        lastFieldUid = piece.Uid;
+        lastFieldTime = now;
+        if (!doubled || piece.Controller != localSeat || piece.Card.Kind != DuelKind.Land || game.Declaring)
+            return false;
+
+        if (!game.Allows(new DuelMove { Seat = localSeat, Op = "tap", Zone = piece.Uid }, out var refused))
+        {
+            notice = refused.Length > 0 ? refused : "That land cannot be tapped for essence.";
+            return true;
+        }
+
+        notice = "";
+        Play(game, "tap", zone: piece.Uid, apply: () => game.TapLand(localSeat, piece.Uid));
+        return true;
+    }
+
+    private void DrawBlockArrows(DuelMatch game)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        foreach (var blocker in game.Sides.SelectMany(side => side.Field))
+        {
+            if (blocker.Blocking < 0 || !pieceAt.TryGetValue(blocker.Uid, out var from) || !pieceAt.TryGetValue(blocker.Blocking, out var to))
+                continue;
+
+            var delta = to - from;
+            var length = delta.Length();
+            if (length < 8f)
+                continue;
+
+            var dir = delta / length;
+            var start = from + dir * 18f * uiScale;
+            var end = to - dir * 18f * uiScale;
+            var color = ImGui.ColorConvertFloat4ToU32(Gold);
+            draw.AddLine(start, end, color, 2f * uiScale);
+            var side = new Vector2(-dir.Y, dir.X);
+            var tip = end;
+            var left = end - dir * 10f * uiScale + side * 5f * uiScale;
+            var right = end - dir * 10f * uiScale - side * 5f * uiScale;
+            draw.AddTriangleFilled(tip, left, right, color);
+        }
     }
 
     private void DrawHand(DuelMatch game, CardFonts fonts, IDalamudTextureWrap? seal)
@@ -597,11 +710,18 @@ internal sealed class DuelUi
                 ImGui.SameLine(0f, gap);
             ImGui.BeginGroup();
             var pos = ImGui.GetCursorScreenPos();
-            if (ImGui.InvisibleButton("##hand-" + i, size))
+            if (ImGui.InvisibleButton("##hand-" + i, size) && !dragMoved)
             {
                 handPick = i;
                 fieldPick = -1;
                 blockPick = -1;
+            }
+
+            if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 6f))
+            {
+                dragHand = i;
+                dragMoved = true;
+                handPick = i;
             }
 
             if (ImGui.IsItemHovered())
@@ -620,6 +740,72 @@ internal sealed class DuelUi
                 draw.AddRect(pos - new Vector2(2f, 2f), pos + size + new Vector2(2f, 2f), ImGui.ColorConvertFloat4ToU32(Gold), 4f, ImDrawFlags.None, 2f);
             ImGui.EndGroup();
         }
+
+        FinishHandDrag(game, fonts, scale);
+    }
+
+    private void NoteDropZone()
+    {
+        var min = ImGui.GetCursorScreenPos();
+        var max = new Vector2(min.X + ImGui.GetContentRegionAvail().X, min.Y + fieldRow);
+        if (!dropReady)
+        {
+            dropMin = min;
+            dropMax = max;
+            dropReady = true;
+            return;
+        }
+
+        dropMin = new Vector2(Math.Min(dropMin.X, min.X), Math.Min(dropMin.Y, min.Y));
+        dropMax = new Vector2(Math.Max(dropMax.X, max.X), Math.Max(dropMax.Y, max.Y));
+    }
+
+    private void FinishHandDrag(DuelMatch game, CardFonts fonts, float scale)
+    {
+        if (dragHand < 0)
+            return;
+
+        var mouse = ImGui.GetIO().MousePos;
+        var overField = dropReady && mouse.X >= dropMin.X && mouse.X <= dropMax.X && mouse.Y >= dropMin.Y && mouse.Y <= dropMax.Y;
+        if (dragMoved && dropReady)
+        {
+            var draw = ImGui.GetWindowDrawList();
+            draw.AddRect(dropMin, dropMax, ImGui.ColorConvertFloat4ToU32(overField ? Gold : Border), 6f, ImDrawFlags.None, overField ? 2f : 1f);
+        }
+
+        if (dragMoved && dragHand < game.Sides[localSeat].Hand.Count)
+        {
+            var card = game.Sides[localSeat].Hand[dragHand];
+            var art = Art(card);
+            var size = new Vector2(DeckCard.Width * scale, DeckCard.Height * scale);
+            DeckCard.DrawFront(ImGui.GetForegroundDrawList(), mouse - size * 0.5f, scale, card.Face(), art.Texture, art.Width, art.Height, fonts);
+        }
+
+        if (!ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+            return;
+
+        var hand = dragHand;
+        var dropped = dragMoved && overField;
+        dragHand = -1;
+        dragMoved = false;
+        if (!dropped)
+            return;
+
+        DropHand(game, hand);
+    }
+
+    private void DropHand(DuelMatch game, int hand)
+    {
+        if (hand < 0 || hand >= game.Sides[localSeat].Hand.Count)
+            return;
+
+        if (!game.Allows(new DuelMove { Seat = localSeat, Op = "cast", Hand = hand }, out var refused))
+        {
+            notice = refused.Length > 0 ? refused : "That card cannot be played now.";
+            return;
+        }
+
+        Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand));
     }
 
     private void DrawActions(DuelMatch game)
@@ -628,7 +814,9 @@ internal sealed class DuelUi
         var gap = 6f * uiScale;
         ImGui.Dummy(new Vector2(0f, 4f * uiScale));
 
-        if (networked && wire?.Busy == true)
+        var busy = networked && wire?.Busy == true;
+        var acting = !busy && game.Prompt == null && game.Winner == null && (game.CanAct(localSeat) || game.Declaring && ((game.Phase == DuelPhase.Attackers && game.Turn == localSeat) || (game.Phase == DuelPhase.Blockers && game.Turn != localSeat)));
+        if (busy)
             ImGui.TextColored(Mute, "Sending…");
         else if (game.Prompt != null && game.Prompt.Seat == localSeat)
         {
@@ -638,45 +826,56 @@ internal sealed class DuelUi
                 var id = choice.Id;
                 ActionButton(choice.Label + "##" + id, height, gap, primary: false, () => Play(game, "choose", choice: id, apply: () => game.Choose(localSeat, id)));
             }
-        }
-        else if (game.Prompt == null && game.Winner == null && (game.CanAct(localSeat) || game.Declaring && ((game.Phase == DuelPhase.Attackers && game.Turn == localSeat) || (game.Phase == DuelPhase.Blockers && game.Turn != localSeat))))
-        {
-            if (handPick >= 0 && handPick < game.Sides[localSeat].Hand.Count)
-            {
-                var card = game.Sides[localSeat].Hand[handPick];
-                var hand = handPick;
-                if (card.Kind == DuelKind.Land && Legal(game, "land", hand))
-                    ActionButton("Play land", height, gap, primary: true, () => Play(game, "land", hand, apply: () => game.PlayLand(localSeat, hand)));
-                if (card.Kind != DuelKind.Land && Legal(game, "cast", hand))
-                    ActionButton("Cast", height, gap, primary: true, () => Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand)));
-                if (card.Key == "shia-unleashed" && Legal(game, "cast", hand, defense: true))
-                    ActionButton("Sacrifice Blonde and Trashy Pet", height, gap, primary: false, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
-                if (card.Key == "kiku-ascendant" && Legal(game, "cast", hand, defense: true))
-                    ActionButton("Sacrifice Kiku", height, gap, primary: false, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
-            }
 
-            var selected = game.Sides[localSeat].Field.FirstOrDefault(piece => piece.Uid == fieldPick);
-            if (selected != null)
-            {
-                if (selected.Card.Kind == DuelKind.Land && Legal(game, "tap", zone: selected.Uid))
-                    ActionButton("Tap for essence", height, gap, primary: true, () => Play(game, "tap", zone: selected.Uid, apply: () => game.TapLand(localSeat, selected.Uid)));
-                if (selected.Card.Key == "the-heart" && Legal(game, "heart", zone: selected.Uid))
-                    ActionButton("Return Pets", height, gap, primary: false, () => Play(game, "heart", zone: selected.Uid, apply: () => game.ActivateHeart(localSeat, selected.Uid)));
-            }
-
-            if (Legal(game, "beginAttack"))
-                ActionButton("Attack", height, gap, primary: false, () => Play(game, "beginAttack", apply: () => game.BeginAttack(localSeat)));
-            if (Legal(game, "pass"))
-                ActionButton(game.Declaring ? "Confirm" : "Pass", height, gap, primary: true, () => Play(game, "pass", apply: () => game.Pass(localSeat)));
+            ImGui.NewLine();
         }
-        else if (game.Winner == null)
+        else if (!acting && game.Winner == null)
         {
             ImGui.TextColored(Mute, game.Prompt != null ? "Waiting for the other player to respond." : "Waiting for the other player.");
         }
 
-        ActionButton("Leave duel", height, gap, primary: false, Close);
+        DuelCard? card = null;
+        var hand = handPick;
+        if (hand >= 0 && hand < game.Sides[localSeat].Hand.Count)
+            card = game.Sides[localSeat].Hand[hand];
+        var selected = game.Sides[localSeat].Field.FirstOrDefault(piece => piece.Uid == fieldPick);
+        var tapLand = card == null && selected?.Card.Kind == DuelKind.Land;
+        var canCast = acting && (tapLand ? Legal(game, "tap", zone: selected!.Uid) : card != null && Legal(game, "cast", hand));
+        var canAttack = acting && Legal(game, "beginAttack");
+        var canPass = acting && Legal(game, "pass");
+        var canSacrifice = acting && card != null && card.Key is "shia-unleashed" or "kiku-ascendant" && Legal(game, "cast", hand, defense: true);
+        var canHeart = acting && selected?.Card.Key == "the-heart" && Legal(game, "heart", zone: selected.Uid);
+        var sacrifice = card?.Key == "kiku-ascendant" ? "Sacrifice Kiku" : card?.Key == "shia-unleashed" ? "Sacrifice Blonde and Trashy Pet" : "Sacrifice";
+
+        SlotButton(tapLand ? "Tap" : "Cast", SlotWidth("Cast"), height, gap, primary: true, canCast, () =>
+        {
+            if (tapLand)
+                Play(game, "tap", zone: selected!.Uid, apply: () => game.TapLand(localSeat, selected.Uid));
+            else
+                Play(game, "cast", hand, apply: () => game.Cast(localSeat, hand));
+        });
+        SlotButton("Attack", SlotWidth("Attack"), height, gap, primary: false, canAttack, () => Play(game, "beginAttack", apply: () => game.BeginAttack(localSeat)));
+        SlotButton(game.Declaring ? "Confirm" : "Pass", SlotWidth("Confirm"), height, gap, primary: true, canPass, () => Play(game, "pass", apply: () => game.Pass(localSeat)));
+        SlotButton("Leave duel", SlotWidth("Leave duel"), height, gap, primary: false, enabled: true, Close);
+        ImGui.NewLine();
+        SlotButton(sacrifice, SlotWidth("Sacrifice Blonde and Trashy Pet"), height, gap, primary: false, canSacrifice, () => Play(game, "cast", hand, defense: true, apply: () => game.Cast(localSeat, hand, alt: true)));
+        SlotButton("Return Pets", SlotWidth("Return Pets"), height, gap, primary: false, canHeart, () => Play(game, "heart", zone: selected!.Uid, apply: () => game.ActivateHeart(localSeat, selected.Uid)));
         ImGui.NewLine();
         ImGui.Dummy(new Vector2(0f, 4f * uiScale));
+    }
+
+    private float SlotWidth(string label)
+    {
+        return Math.Max(72f * uiScale, ImGui.CalcTextSize(label).X + 22f * uiScale);
+    }
+
+    private void SlotButton(string label, float width, float height, float gap, bool primary, bool enabled, Action click)
+    {
+        if (ImGui.GetContentRegionAvail().X < width && ImGui.GetCursorPosX() > ImGui.GetStyle().WindowPadding.X + 1f)
+            ImGui.NewLine();
+        if (ThemedButton(label, new Vector2(width, height), primary, enabled))
+            click();
+        ImGui.SameLine(0f, gap);
     }
 
     private void ActionButton(string label, float height, float gap, bool primary, Action click)
@@ -1084,10 +1283,12 @@ internal sealed class DuelUi
         draw.AddRectFilled(at, at + badge, Color(Rgb(0x12, 0x0E, 0x17, 0xDD)), 4f);
         draw.AddRect(at, at + badge, Color(attacking ? Gold : Border), 4f, ImDrawFlags.None, 1.1f);
         draw.AddText(at + new Vector2(5f, 2f), Color(Ink), text);
+        if (attacking)
+            draw.AddText(pos + new Vector2(4f, 3f), Color(Gold), "ATK");
         if (blocking)
-            draw.AddCircleFilled(pos + new Vector2(10f, 10f), 4f, Color(Rgb(0x7E, 0xB0, 0xD4)), 12);
+            draw.AddText(pos + new Vector2(4f, 3f), Color(Rgb(0x7E, 0xB0, 0xD4)), "BLK");
         if (sick)
-            draw.AddCircle(pos + new Vector2(size.X - 10f, 10f), 4f, Color(Mute), 12, 1.2f);
+            draw.AddText(pos + new Vector2(4f, size.Y - textSize.Y - 6f), Color(Mute), "SICK");
     }
 
     private static void DrawHeartIcon(ImDrawListPtr draw, Vector2 at, float r, Vector4 color)
@@ -1187,24 +1388,26 @@ internal sealed class DuelUi
             ImGui.SetWindowPos(ImGui.GetWindowPos() + ImGui.GetIO().MouseDelta);
     }
 
-    private static bool ThemedButton(string label, Vector2 size, bool primary)
+    private static bool ThemedButton(string label, Vector2 size, bool primary, bool enabled = true)
     {
         var draw = ImGui.GetWindowDrawList();
         var pos = ImGui.GetCursorScreenPos();
         if (size.X < 0f)
             size.X = ImGui.GetContentRegionAvail().X;
         var clicked = ImGui.InvisibleButton("##duel-" + label, size);
-        var hovered = ImGui.IsItemHovered();
-        var held = ImGui.IsItemActive();
-        var fill = primary
-            ? held ? Cream : hovered ? Rgb(0xF6, 0xDC, 0xB4) : Cream
-            : held ? Rgb(0x68, 0x50, 0x3A) : hovered ? Rgb(0x52, 0x40, 0x5C) : Rgb(0x3B, 0x2F, 0x44);
+        var hovered = enabled && ImGui.IsItemHovered();
+        var held = enabled && ImGui.IsItemActive();
+        var fill = !enabled
+            ? Rgb(0x24, 0x1E, 0x28)
+            : primary
+                ? held ? Cream : hovered ? Rgb(0xF6, 0xDC, 0xB4) : Cream
+                : held ? Rgb(0x68, 0x50, 0x3A) : hovered ? Rgb(0x52, 0x40, 0x5C) : Rgb(0x3B, 0x2F, 0x44);
         draw.AddRectFilled(pos, pos + size, Color(fill), 8f);
-        draw.AddRect(pos, pos + size, Color(primary ? GoldDeep : Border), 8f, ImDrawFlags.None, 1.2f);
+        draw.AddRect(pos, pos + size, Color(!enabled ? Rgb(0x4A, 0x40, 0x48) : primary ? GoldDeep : Border), 8f, ImDrawFlags.None, 1.2f);
         var text = label.Contains("##", StringComparison.Ordinal) ? label[..label.IndexOf("##", StringComparison.Ordinal)] : label;
         var textSize = ImGui.CalcTextSize(text);
-        draw.AddText(pos + (size - textSize) * 0.5f, Color(primary ? CreamInk : Ink), text);
-        return clicked;
+        draw.AddText(pos + (size - textSize) * 0.5f, Color(!enabled ? Mute : primary ? CreamInk : Ink), text);
+        return enabled && clicked;
     }
 
     private static bool Pick(string label, Vector2 size, bool selected)
