@@ -123,9 +123,9 @@ internal sealed class DuelMatch
         Fill(1, foe);
     }
 
-    public static DuelMatch Start(DuelLoadout you, DuelLoadout foe, int seed = 0)
+    public static DuelMatch Start(DuelLoadout you, DuelLoadout foe, int seed = 0, bool practice = false)
     {
-        var match = new DuelMatch(you, foe, seed == 0 ? Environment.TickCount : seed);
+        var match = new DuelMatch(you, foe, seed == 0 ? Environment.TickCount : seed) { Practice = practice };
         match.Note("The game begins. Both players start with 20 life.");
         match.Draw(0, 7);
         match.Draw(1, 7);
@@ -133,9 +133,26 @@ internal sealed class DuelMatch
         return match;
     }
 
+    private bool Practice { get; init; }
+    internal string PendingEffect => pendingCard?.Key ?? pending;
     public bool Declaring => declaring;
 
     public DuelMatch Clone() => new(this);
+
+    // Rendering repeatedly asks identical questions on an unchanged board.
+    // Cache UI hints only. Sending, receiving and applying still use full validation.
+    private Dictionary<(int, string, int, int, bool), bool>? previews;
+    internal bool Preview(int seat, string op, int hand, int zone, bool defense)
+    {
+        var key = (seat, op, hand, zone, defense);
+        previews ??= new();
+        if (previews.TryGetValue(key, out var value))
+            return value;
+        value = Allows(new DuelMove { Seat = seat, Op = op, Hand = hand, Zone = zone, Defense = defense }, out _);
+        if (previews.Count >= 128)
+            previews.Clear();
+        return previews[key] = value;
+    }
 
     public bool Allows(DuelMove move, out string error)
     {
@@ -152,6 +169,7 @@ internal sealed class DuelMatch
 
     private DuelMatch(DuelMatch other)
     {
+        Practice = other.Practice;
         rng = other.rng;
         nextUid = other.nextUid;
         passes = other.passes;
@@ -300,6 +318,7 @@ internal sealed class DuelMatch
 
     public bool PlayLand(int seat, int hand)
     {
+        previews?.Clear();
         if (!CanAct(seat) || seat != Turn || Phase != DuelPhase.Main || Stack.Count > 0 || waiting != null)
             return Fail("A land can be played only during your main phase, and not during an attack.");
         var side = Sides[seat];
@@ -318,6 +337,7 @@ internal sealed class DuelMatch
 
     public bool TapLand(int seat, int uid)
     {
+        previews?.Clear();
         if (!CanAct(seat) && !(declaring && Priority == seat))
         {
             if (Winner != null || Prompt != null || Priority != seat || declaring)
@@ -338,6 +358,7 @@ internal sealed class DuelMatch
 
     public bool Cast(int seat, int hand, bool alt = false)
     {
+        previews?.Clear();
         if (Prompt != null || Winner != null || Priority != seat || declaring)
             return Fail("You cannot cast now.");
         if (hand < 0 || hand >= Sides[seat].Hand.Count)
@@ -377,6 +398,7 @@ internal sealed class DuelMatch
 
     public bool BeginAttack(int seat)
     {
+        previews?.Clear();
         if (!CanAct(seat) || seat != Turn || Phase != DuelPhase.Main || Stack.Count > 0)
             return Fail("You may announce an attack only during your main phase.");
         if (Sides[seat].Attacked)
@@ -396,6 +418,7 @@ internal sealed class DuelMatch
 
     public bool DeclareAttack(int seat, int uid)
     {
+        previews?.Clear();
         if (Phase != DuelPhase.Attackers || seat != Turn || Prompt != null || !declaring)
             return Fail("Attackers are chosen right after the attack is announced.");
         var piece = Find(uid);
@@ -428,6 +451,7 @@ internal sealed class DuelMatch
 
     public bool DeclareBlock(int seat, int blockerUid, int attackerUid)
     {
+        previews?.Clear();
         if (Phase != DuelPhase.Blockers || seat == Turn || Prompt != null || !declaring)
             return Fail("Defenders are assigned by the defending player.");
         var blocker = Find(blockerUid);
@@ -454,6 +478,7 @@ internal sealed class DuelMatch
 
     public bool Pass(int seat)
     {
+        previews?.Clear();
         if (Winner != null || DrawGame)
             return Fail("The game is over.");
         if (Prompt != null)
@@ -503,6 +528,7 @@ internal sealed class DuelMatch
 
     public bool Choose(int seat, string choice)
     {
+        previews?.Clear();
         if (Prompt == null || Prompt.Seat != seat)
             return Fail("There is nothing to choose.");
         if (Prompt.Choices.All(item => item.Id != choice))
@@ -525,7 +551,7 @@ internal sealed class DuelMatch
         if (choice is "life" or "nolife")
         {
             Prompt = null;
-            return FinishCast(seat, pendingTarget, -1, paidLife: choice == "life");
+            return FinishCast(seat, pendingTarget, -1, paidLife: choice == "life", lifeDecided: Practice);
         }
 
         if (choice.StartsWith("discard:", StringComparison.Ordinal) && int.TryParse(choice["discard:".Length..], out var discard))
@@ -562,6 +588,7 @@ internal sealed class DuelMatch
 
     public bool ActivateHeart(int seat, int uid)
     {
+        previews?.Clear();
         if (!CanAct(seat) || seat != Turn || Phase != DuelPhase.Main || Stack.Count > 0 || waiting != null)
             return Fail("The Heart can be used only during your main phase.");
         var piece = Find(uid);
@@ -583,14 +610,16 @@ internal sealed class DuelMatch
         return true;
     }
 
-    private bool FinishCast(int seat, int targetUid, int graveIndex, bool paidLife = false)
+    private bool FinishCast(int seat, int targetUid, int graveIndex, bool paidLife = false, bool lifeDecided = false)
     {
         if (pending != "cast" || pendingCard == null)
             return Fail("There is no spell waiting.");
         var card = pendingCard;
         var hand = pendingHand;
         var alt = pendingAlt;
-        if ((card.Key is "hurty-fangy" or "vix-totally-worth-it") && Prompt == null && !paidLife && targetUid >= 0)
+        // Declining the optional expense must finish the cast in practice.
+        // Preserve v4 online replay until all peers can change that rule together.
+        if (!lifeDecided && (card.Key is "hurty-fangy" or "vix-totally-worth-it") && Prompt == null && !paidLife && targetUid >= 0)
         {
             var worth = card.Key == "vix-totally-worth-it";
             var lifeCost = worth ? 3 : 2;

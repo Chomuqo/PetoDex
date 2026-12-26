@@ -22,7 +22,7 @@ using PetoDex.V2;
 
 namespace PetoDex;
 
-public sealed class Plugin : IDalamudPlugin
+public sealed partial class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/petodex";
 
@@ -53,6 +53,17 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Dictionary<string, DateTimeOffset> galleryRetryAt = [];
     private readonly HashSet<string> galleryStopped = [];
     private static readonly int[] GalleryBackoffSeconds = [5, 15, 30, 60];
+    // Render-thread timers only. Network and duel clocks remain independent.
+    private const int LocalCheckIntervalMs = 250;
+    private long nextIdentityCheckMs;
+    private long nextGalleryCheckMs;
+
+    // Draw holds immutable arrays of references. Invalidate under gate when
+    // membership/order or a Summary changes. Texture uploads mutate faces in place.
+    private CompanionV2.Summary[]? collectionCards;
+    private GalleryFace[]? collectionFaces;
+    private string? boundFooterId;
+    private string? boundFooterText;
     private bool galleryLoading;
     private int cacheGeneration;
     private int syncFailures;
@@ -112,8 +123,6 @@ public sealed class Plugin : IDalamudPlugin
     private string? pairSession;
     private string announcedKey = "";
     private bool pairBusy;
-    private bool duelPolling;
-    private DateTimeOffset nextDuelPoll;
     private string pairPartner = "";
     private string? openCardId;
     private JsonElement? openCard;
@@ -173,6 +182,7 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         lifetime.Cancel();
+        InterruptDuelRead();
         ContextMenu.OnMenuOpened -= OnMenuOpened;
         Interface.UiBuilder.Draw -= OnDraw;
         Interface.UiBuilder.OpenMainUi -= OpenMainUi;
@@ -209,7 +219,8 @@ public sealed class Plugin : IDalamudPlugin
             if (!TryMenuPlayer(target, out var name, out var world, out var position, out var objectId))
                 return;
 
-            var mapped = maps.FirstOrDefault(entry => entry.Key == Key(name, world));
+            var key = Key(name, world);
+            var mapped = maps.FirstOrDefault(entry => entry.Key == key);
             if (mapped == null)
                 return;
 
@@ -232,16 +243,29 @@ public sealed class Plugin : IDalamudPlugin
         {
             if (imagesDirty)
                 UploadImages();
-            BindLocalIdentity();
-            TickDuel();
+            var localNowMs = Environment.TickCount64;
+            if (localNowMs >= nextIdentityCheckMs)
+            {
+                nextIdentityCheckMs = localNowMs + LocalCheckIntervalMs;
+                BindLocalIdentity();
+            }
+            if (duelOpen)
+                TickDuel();
+            else if (duelReader != null)
+                InterruptDuelRead();
             if (windowOpen)
                 DrawWindow();
             if (collectionOpen)
                 DrawCollection();
             if (duelOpen)
                 duelUi.Draw(ref duelOpen, fonts, seal, duelWire, StartOnlineDuel, JoinOnlineDuel, LeaveLobby, SendDuelMove);
-            if (collectionOpen && cacheVerified && !galleryLoading && token != null && !Waiting() && GalleryIncomplete())
-                _ = LoadGalleryAsync();
+            if (collectionOpen && cacheVerified && !galleryLoading && token != null
+                && localNowMs >= nextGalleryCheckMs && !Waiting())
+            {
+                nextGalleryCheckMs = localNowMs + LocalCheckIntervalMs;
+                if (GalleryIncomplete())
+                    _ = LoadGalleryAsync();
+            }
             if (cardOpen)
                 DrawCard();
             if (MathF.Abs(CardFace.Zoom - savedZoom) > 0.001f)
@@ -296,16 +320,12 @@ public sealed class Plugin : IDalamudPlugin
     private void DrawCollection()
     {
         CompanionV2.Summary[] list;
-        lock (gate)
-            list = cards.ToArray();
-
         GalleryFace[] faces;
-        lock (gate)
-            faces = gallery.Values.ToArray();
-
         JsonElement? profile = null;
         lock (gate)
         {
+            list = collectionCards ??= cards.ToArray();
+            faces = collectionFaces ??= gallery.Values.ToArray();
             if (deckId != null && openCardId == deckId)
                 profile = openCard;
         }
@@ -905,11 +925,12 @@ public sealed class Plugin : IDalamudPlugin
     {
         lock (gate)
         {
+            var now = DateTimeOffset.UtcNow;
             foreach (var card in cards)
             {
                 if (string.IsNullOrWhiteSpace(card.Id) || galleryStopped.Contains(card.Id))
                     continue;
-                if (galleryRetryAt.TryGetValue(card.Id, out var retryAt) && DateTimeOffset.UtcNow < retryAt)
+                if (galleryRetryAt.TryGetValue(card.Id, out var retryAt) && now < retryAt)
                     continue;
                 if (!gallery.TryGetValue(card.Id, out var face) || face.Card.ValueKind != JsonValueKind.Object || !face.ThumbReady)
                     return true;
@@ -999,6 +1020,7 @@ public sealed class Plugin : IDalamudPlugin
                 {
                     if (gallery.ContainsKey(id))
                         return;
+                    collectionFaces = null;
                     gallery[id] = new GalleryFace
                     {
                         Id = id,
@@ -1061,6 +1083,18 @@ public sealed class Plugin : IDalamudPlugin
         Log.Warning("PetoDex gallery card failed. Retrying in {Delay} seconds.", delay);
     }
 
+    private void SetSummaryName(int index, string name)
+    {
+        lock (gate)
+        {
+            if (cards[index].DisplayName == name)
+                return;
+
+            cards[index] = cards[index] with { DisplayName = name };
+            collectionCards = null;
+        }
+    }
+
     private void RememberCard(string id, JsonElement card, byte[]? pixels, int width, int height)
     {
         var name = "";
@@ -1072,6 +1106,7 @@ public sealed class Plugin : IDalamudPlugin
             if (!gallery.TryGetValue(id, out var face))
             {
                 face = new GalleryFace { Id = id };
+                collectionFaces = null;
                 gallery[id] = face;
             }
 
@@ -1095,7 +1130,7 @@ public sealed class Plugin : IDalamudPlugin
                 {
                     if (cards[i].Id == id)
                     {
-                        cards[i] = cards[i] with { DisplayName = name };
+                        SetSummaryName(i, name);
                         break;
                     }
                 }
@@ -1379,6 +1414,7 @@ public sealed class Plugin : IDalamudPlugin
         var keep = new HashSet<string>();
         lock (gate)
         {
+            collectionCards = null;
             cards.Clear();
             foreach (var stamp in list.Cards)
             {
@@ -1389,6 +1425,7 @@ public sealed class Plugin : IDalamudPlugin
                 if (!gallery.TryGetValue(stamp.Id, out var face))
                 {
                     face = new GalleryFace { Id = stamp.Id };
+                    collectionFaces = null;
                     gallery[stamp.Id] = face;
                 }
 
@@ -1483,7 +1520,7 @@ public sealed class Plugin : IDalamudPlugin
                     for (var n = 0; n < cards.Count; n++)
                     {
                         if (cards[n].Id == id)
-                            cards[n] = cards[n] with { DisplayName = name };
+                            SetSummaryName(n, name);
                     }
                 }
             });
@@ -1575,6 +1612,7 @@ public sealed class Plugin : IDalamudPlugin
                 face.PortraitTexture?.Dispose();
             }
 
+            collectionFaces = null;
             gallery.Clear();
             cardFetches.Clear();
             galleryFailures.Clear();
@@ -1606,6 +1644,7 @@ public sealed class Plugin : IDalamudPlugin
             {
                 gallery[id].Texture?.Dispose();
                 gallery[id].PortraitTexture?.Dispose();
+                collectionFaces = null;
                 gallery.Remove(id);
             }
         }
@@ -2377,12 +2416,23 @@ public sealed class Plugin : IDalamudPlugin
         if (openCardId == null)
             return null;
 
-        var names = maps.Where(entry => entry.CardId == openCardId).Select(entry => entry.Name).Take(3).ToArray();
-        if (names.Length == 0)
-            return null;
-        var extra = maps.Count(entry => entry.CardId == openCardId) - names.Length;
-        var text = "Bound  " + string.Join(", ", names);
-        return extra > 0 ? text + " +" + extra : text;
+        if (boundFooterId == openCardId)
+            return boundFooterText;
+
+        var count = 0;
+        string? text = null;
+        foreach (var entry in maps)
+        {
+            if (entry.CardId != openCardId)
+                continue;
+            if (count < 3)
+                text = count == 0 ? "Bound  " + entry.Name : text + ", " + entry.Name;
+            count++;
+        }
+
+        boundFooterText = count > 3 ? text + " +" + (count - 3) : text;
+        boundFooterId = openCardId;
+        return boundFooterText;
     }
 
     private void MarkSeen(string id)
@@ -2563,7 +2613,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void Unbind(string name, string world)
     {
-        maps.RemoveAll(entry => entry.Key == Key(name, world));
+        var key = Key(name, world);
+        maps.RemoveAll(entry => entry.Key == key);
         SaveMaps();
     }
 
@@ -2579,6 +2630,7 @@ public sealed class Plugin : IDalamudPlugin
         connectionsOpen = false;
         lock (gate)
         {
+            collectionCards = null;
             cards.Clear();
             openCard = null;
             portraitPixels = null;
@@ -2600,6 +2652,9 @@ public sealed class Plugin : IDalamudPlugin
         collectionOpen = false;
         duelOpen = false;
         duelUi.Close();
+        // A stored session may predate the first UI draw, with no Close callback yet.
+        if (pairSession != null || pairBusy || duelReader != null || duelWire.Busy)
+            LeaveLobby();
         cardOpen = false;
         opening = false;
         altsOpen = false;
@@ -2846,275 +2901,6 @@ public sealed class Plugin : IDalamudPlugin
         SaveMaps();
     }
 
-    private void StartOnlineDuel()
-    {
-        if (!pairBusy)
-            _ = StartOnlineDuelAsync();
-    }
-
-    private void JoinOnlineDuel(string code)
-    {
-        if (!pairBusy)
-            _ = JoinOnlineDuelAsync(code);
-    }
-
-    private async Task StartOnlineDuelAsync()
-    {
-        if (string.IsNullOrWhiteSpace(identityCardId))
-        {
-            duelWire.Notice = "Find your card first.";
-            return;
-        }
-
-        pairBusy = true;
-        duelWire.Busy = true;
-        duelWire.Notice = "Opening a lobby…";
-        try
-        {
-            if (pairSession != null)
-                await pairing.LeaveAsync(pairSession, lifetime.Token);
-
-            var created = await pairing.CreateAsync(LocalDuelDeck(), lifetime.Token);
-            await OnFramework(() =>
-            {
-                pairSession = created.Token;
-                PairStore.Save(created.Token);
-                announcedKey = "";
-                duelWire.Code = created.Code;
-                duelWire.Notice = "Give this code to the other player.";
-            });
-            await AnnouncePairAsync();
-            await PollDuelAsync();
-        }
-        catch (Exception ex)
-        {
-            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not reach the lobby server.");
-            Log.Warning("PetoDex could not open a duel lobby.");
-        }
-        finally
-        {
-            pairBusy = false;
-            duelWire.Busy = false;
-        }
-    }
-
-    private async Task JoinOnlineDuelAsync(string code)
-    {
-        if (string.IsNullOrWhiteSpace(identityCardId))
-        {
-            duelWire.Notice = "Find your card first.";
-            return;
-        }
-
-        pairBusy = true;
-        duelWire.Busy = true;
-        duelWire.Notice = "Joining…";
-        try
-        {
-            if (pairSession != null)
-                await pairing.LeaveAsync(pairSession, lifetime.Token);
-
-            var session = await pairing.JoinAsync(code, LocalDuelDeck(), lifetime.Token);
-            await OnFramework(() =>
-            {
-                pairSession = session;
-                PairStore.Save(session);
-                announcedKey = "";
-                duelWire.Notice = "Joined. Waiting for both cards.";
-            });
-            await AnnouncePairAsync();
-            await PollDuelAsync();
-        }
-        catch (Exception ex)
-        {
-            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not reach the lobby server.");
-            Log.Warning("PetoDex could not join a duel lobby.");
-        }
-        finally
-        {
-            pairBusy = false;
-            duelWire.Busy = false;
-        }
-    }
-
-    private void LeaveLobby()
-    {
-        _ = LeaveLobbyAsync();
-    }
-
-    private async Task LeaveLobbyAsync()
-    {
-        var session = pairSession;
-        pairBusy = true;
-        try
-        {
-            if (session != null)
-                await pairing.LeaveAsync(session, lifetime.Token);
-        }
-        catch (Exception)
-        {
-            Log.Warning("PetoDex could not leave the lobby cleanly.");
-        }
-        finally
-        {
-            await OnFramework(() =>
-            {
-                PairStore.Clear();
-                pairSession = null;
-                announcedKey = "";
-                pairPartner = "";
-                duelWire.Clear();
-                pairBusy = false;
-            });
-        }
-    }
-
-    private async Task AnnouncePairAsync()
-    {
-        var session = pairSession;
-        if (session == null || string.IsNullOrWhiteSpace(identityCardId))
-            return;
-
-        string name = "";
-        string world = "";
-        await OnFramework(() =>
-        {
-            var player = Objects.LocalPlayer;
-            name = player?.Name.ToString()?.Trim() ?? "";
-            world = player?.HomeWorld.ValueNullable?.Name.ToString() ?? "";
-        });
-        if (name.Length == 0 || world.Length == 0)
-            return;
-
-        var key = identityCardId + "@" + name + "@" + world;
-        if (key == announcedKey)
-            return;
-
-        await pairing.AnnounceAsync(session, identityCardId, NameOf(identityCardId), name, world, lifetime.Token);
-        announcedKey = key;
-    }
-
-    private void TickDuel()
-    {
-        if (!duelOpen || pairSession == null || duelPolling || duelWire.Busy || DateTimeOffset.UtcNow < nextDuelPoll)
-            return;
-
-        nextDuelPoll = DateTimeOffset.UtcNow.AddSeconds(duelWire.Live ? 1 : 2);
-        _ = PollDuelAsync();
-    }
-
-    private async Task PollDuelAsync()
-    {
-        var session = pairSession;
-        if (session == null)
-            return;
-
-        duelPolling = true;
-        try
-        {
-            await AnnouncePairAsync();
-            var table = await pairing.DuelStateAsync(session, lifetime.Token);
-            await OnFramework(() => ApplyDuelTable(table));
-        }
-        catch (Exception ex)
-        {
-            Log.Warning("PetoDex could not read the duel. {Kind}.", ex.GetType().Name);
-            await OnFramework(() =>
-            {
-                if (ex is InvalidOperationException && ex.Message == "Pair again.")
-                {
-                    PairStore.Clear();
-                    pairSession = null;
-                    announcedKey = "";
-                    duelWire.Clear("Lobby expired. Start a new online duel.");
-                    return;
-                }
-
-                duelWire.Notice = "Could not reach the duel.";
-            });
-        }
-        finally
-        {
-            duelPolling = false;
-        }
-    }
-
-    private void ApplyDuelTable(PairingClient.DuelTable table)
-    {
-        if (!table.Paired)
-        {
-            PairStore.Clear();
-            pairSession = null;
-            announcedKey = "";
-            duelWire.Clear("Lobby expired. Start a new online duel.");
-            return;
-        }
-
-        if (table.Partner != null && table.Partner.Name.Length > 0 && table.Partner.World.Length > 0 && table.Partner.CardId.Length > 0)
-        {
-            var key = Key(table.Partner.Name, table.Partner.World);
-            var existing = maps.FirstOrDefault(entry => entry.Key == key);
-            if (existing == null || existing.CardId != table.Partner.CardId)
-            {
-                maps.RemoveAll(entry => entry.Key == key);
-                maps.Add(new MapEntry(table.Partner.Name, table.Partner.World, table.Partner.CardId));
-                SaveMaps();
-            }
-
-            pairPartner = table.Partner.CardName;
-        }
-
-        duelWire.Partner = pairPartner;
-        if (duelWire.Notice == "Could not reach the duel.")
-            duelWire.Notice = "";
-        if (table.Status == "active")
-            duelWire.Start(table);
-        else
-            duelWire.ReadLobby(table);
-    }
-
-    private async Task LeaveDuelAsync()
-    {
-        await LeaveLobbyAsync();
-    }
-
-    private bool SendDuelMove(DuelMove move)
-    {
-        if (duelWire.Busy)
-            return false;
-        if (duelWire.Match != null && !duelWire.Match.Allows(move, out var refused))
-        {
-            duelWire.Notice = refused.Length > 0 ? refused : "That move is not legal now.";
-            return false;
-        }
-
-        _ = SendDuelMoveAsync(move);
-        return true;
-    }
-
-    private async Task SendDuelMoveAsync(DuelMove move)
-    {
-        var session = pairSession;
-        if (session == null)
-            return;
-
-        duelWire.Busy = true;
-        try
-        {
-            await pairing.DuelActAsync(session, move, lifetime.Token);
-            var table = await pairing.DuelStateAsync(session, lifetime.Token);
-            await OnFramework(() => ApplyDuelTable(table));
-        }
-        catch (Exception ex)
-        {
-            await OnFramework(() => duelWire.Notice = ex is InvalidOperationException ? ex.Message : "Could not send that move.");
-        }
-        finally
-        {
-            duelWire.Busy = false;
-        }
-    }
-
     private string LocalDuelDeck()
     {
         string? key = null;
@@ -3201,6 +2987,7 @@ public sealed class Plugin : IDalamudPlugin
             if (saved == null)
                 return;
 
+            boundFooterId = boundFooterText = null;
             maps.Clear();
             maps.AddRange(saved.Where(entry => entry.Name.Length > 0 && entry.World.Length > 0 && entry.CardId.Length > 0));
         }
@@ -3212,6 +2999,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void SaveMaps()
     {
+        // Invalidate even if the updated in-memory mappings fail to persist.
+        boundFooterId = boundFooterText = null;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(mapPath)!);
@@ -3255,6 +3044,6 @@ public sealed class Plugin : IDalamudPlugin
 
     private sealed record MapEntry(string Name, string World, string CardId)
     {
-        public string Key => Plugin.Key(Name, World);
+        public string Key { get; } = Plugin.Key(Name, World);
     }
 }

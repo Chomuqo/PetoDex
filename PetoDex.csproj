@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.8.3.0</Version>
+    <Version>0.8.4.0</Version>
     <Author>Shia</Author>
     <Name>PetoDex</Name>
     <Punchline>PetoDex cards, collection, and paired duels.</Punchline>
@@ -9,6 +9,12 @@
     <Description>Reads PetoDex cards through the companion API, shows them on your own screen, and lets paired players duel. Nothing about it is sent to the game server.</Description>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <ShiaCombine Condition="'$(ShiaCombine)' == ''">true</ShiaCombine>
+    <ShiaBurst Condition="'$(ShiaBurst)' == ''">true</ShiaBurst>
+    <ShiaFinal Condition="'$(ShiaFinal)' == ''">true</ShiaFinal>
+    <DefineConstants Condition="'$(ShiaCombine)' == 'true'">$(DefineConstants);SHIA_COMBINE</DefineConstants>
+    <DefineConstants Condition="'$(ShiaBurst)' == 'true'">$(DefineConstants);SHIA_BURST</DefineConstants>
+    <DefineConstants Condition="'$(ShiaFinal)' == 'true'">$(DefineConstants);SHIA_FINAL</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

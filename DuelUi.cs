@@ -232,7 +232,7 @@ internal sealed class DuelUi
 
     public void Close()
     {
-        if (networked || wire?.InLobby == true || wire?.Live == true)
+        if (networked || wire?.InLobby == true || wire?.Live == true || wire?.Busy == true)
             onDecline?.Invoke();
         match = null;
         networked = false;
@@ -249,7 +249,7 @@ internal sealed class DuelUi
 
     private void StartPractice()
     {
-        match = DuelMatch.Start(DuelDeck.Practice(youKey), DuelDeck.Practice(foeKey), Environment.TickCount);
+        match = DuelMatch.Start(DuelDeck.Practice(youKey), DuelDeck.Practice(foeKey), Environment.TickCount, practice: true);
         networked = false;
         localSeat = 0;
         handPick = -1;
@@ -1032,7 +1032,7 @@ internal sealed class DuelUi
 
     private bool Legal(DuelMatch game, string op, int hand = -1, int zone = -1, bool defense = false)
     {
-        return game.Allows(new DuelMove { Seat = localSeat, Op = op, Hand = hand, Zone = zone, Defense = defense }, out _);
+        return game.Preview(localSeat, op, hand, zone, defense);
     }
 
     private void Act(bool ok)

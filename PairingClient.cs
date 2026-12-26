@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace PetoDex;
 
-internal sealed class PairingClient : IDisposable
+internal sealed partial class PairingClient : IDisposable
 {
     private const string PublishableKey = "sb_publishable_3jsCUrDLOTbLeWyTqDeEtA_u1FU97qm";
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
@@ -20,7 +20,7 @@ internal sealed class PairingClient : IDisposable
     public sealed record Created(string Token, string Code);
     public sealed record Partner(string CardId, string CardName, string Name, string World);
     public sealed record Status(bool Paired, string? Code, Partner? Partner);
-    public sealed record DuelTable(bool Paired, bool Seated, string? Code, int Seat, string Status, bool Incoming, bool Waiting, string HostDeck, string GuestDeck, int Seed, IReadOnlyList<DuelMove> Actions, Partner? Partner);
+    public sealed record DuelTable(bool Paired, bool Seated, string? Code, int Seat, string Status, bool Incoming, bool Waiting, string HostDeck, string GuestDeck, int Seed, IReadOnlyList<DuelMove> Actions, Partner? Partner, bool BurstCapable = false);
 
     public async Task<Created> CreateAsync(string deck, CancellationToken ct)
     {
@@ -89,11 +89,14 @@ internal sealed class PairingClient : IDisposable
             throw new InvalidOperationException(Error(doc, "Could not accept the duel."));
     }
 
-    public async Task DuelActAsync(string session, DuelMove move, CancellationToken ct)
+    public async Task<DuelTable?> DuelActAsync(string session, DuelMove move, CancellationToken ct)
     {
         var doc = await PostAsync(new
         {
             action = "duelAct",
+#if SHIA_COMBINE
+            returnState = true,
+#endif
             session,
             seq = move.Seq,
             seat = move.Seat,
@@ -106,17 +109,53 @@ internal sealed class PairingClient : IDisposable
         }, ct);
         if (doc.TryGetProperty("error", out _))
             throw new InvalidOperationException(Error(doc, "Could not send that move."));
+        // Never replay the write. A missing or incomplete state triggers a GET-equivalent state read.
+        if (doc.TryGetProperty("table", out var t) && t.ValueKind == JsonValueKind.Object)
+        {
+            try
+            {
+                var table = ParseTable(t);
+                if (table.Paired && table.Status == "active" && table.Seat == move.Seat &&
+                    table.Actions.Count > 0 && table.Actions[^1].Seq >= move.Seq)
+                    return table;
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException)
+            {
+                // Reconcile via the normal read below the caller.
+            }
+        }
+        return null;
     }
 
     public async Task<DuelTable> DuelStateAsync(string session, CancellationToken ct)
     {
         var doc = await PostAsync(new { action = "duelState", session }, ct);
+        return ParseTable(doc);
+    }
+
+    internal static DuelTable ParseTable(JsonElement doc)
+    {
+        if (doc.ValueKind != JsonValueKind.Object)
+            throw new JsonException("Unexpected pairing response.");
         if (doc.TryGetProperty("error", out _))
-            throw new InvalidOperationException(Error(doc, "Pair again."));
+            throw new InvalidOperationException(Error(doc, "State read failed."));
+        if (!doc.TryGetProperty("paired", out var pairFlag) ||
+            pairFlag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new JsonException("State is missing the pairing flag.");
+        if (pairFlag.GetBoolean() && Text(doc, "status").Length == 0)
+            throw new JsonException("State is missing its status.");
+
+        if (Text(doc, "status") == "active" &&
+            (!pairFlag.GetBoolean() || !doc.TryGetProperty("seat", out var side) ||
+             side.ValueKind != JsonValueKind.Number || !side.TryGetInt32(out var seat) || seat is not (0 or 1) ||
+             Number(doc, "seed") <= 0 || Text(doc, "hostDeck").Length == 0 || Text(doc, "guestDeck").Length == 0 ||
+             !doc.TryGetProperty("actions", out var history) || history.ValueKind != JsonValueKind.Array))
+            throw new JsonException("Incomplete active duel.");
 
         var actions = new List<DuelMove>();
         if (doc.TryGetProperty("actions", out var list) && list.ValueKind == JsonValueKind.Array)
         {
+            actions.EnsureCapacity(list.GetArrayLength());
             foreach (var item in list.EnumerateArray())
                 actions.Add(DuelMove.Read(item));
         }
@@ -144,7 +183,8 @@ internal sealed class PairingClient : IDisposable
             Text(doc, "guestDeck"),
             Number(doc, "seed"),
             actions,
-            partner);
+            partner,
+            doc.TryGetProperty("burstCapable", out var capability) && capability.ValueKind == JsonValueKind.True);
     }
 
     public async Task DuelEndAsync(string session, CancellationToken ct)
@@ -162,7 +202,7 @@ internal sealed class PairingClient : IDisposable
         request.Content = JsonContent.Create(body);
         using var response = await http.SendAsync(request, ct);
         var doc = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
-        if (!response.IsSuccessStatusCode && doc.ValueKind != JsonValueKind.Object)
+        if (doc.ValueKind != JsonValueKind.Object || (!response.IsSuccessStatusCode && !doc.TryGetProperty("error", out _)))
             throw new HttpRequestException("Pairing server refused the request.");
         return doc;
     }
