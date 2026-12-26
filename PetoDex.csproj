@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.8.4.0</Version>
+    <Version>0.8.5.0</Version>
     <Author>Shia</Author>
     <Name>PetoDex</Name>
     <Punchline>PetoDex cards, collection, and paired duels.</Punchline>

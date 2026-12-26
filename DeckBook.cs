@@ -51,6 +51,8 @@ internal static class DeckBook
         new("shia", "shia", Shia),
         new("kiku", "kiku", Kiku),
         new("kina", "nkimi", Kina),
+        new("kina", "lilirah", Kina),
+        new("kina", "mhakaracca", Kina),
         new("vix", "vixen", Vix),
         new("vix", "mrinali", Vix),
         new("vix", "vix", Vix),
